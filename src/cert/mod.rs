@@ -1,5 +1,6 @@
 //! Separate, service-owned ACME journal. Neither account nor DNS secrets enter Status.
 mod provider;
+mod summary;
 use crate::Config;
 use instant_acme::{
     Account, AuthorizationStatus, ChallengeType, Identifier, LetsEncrypt, NewAccount, NewOrder,
@@ -27,8 +28,19 @@ pub fn now() -> u64 {
         .as_secs()
 }
 
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Activity {
+    #[default]
+    Idle,
+    Busy,
+    Failed,
+    Unreadable,
+}
+
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
 pub struct Status {
+    #[serde(default)]
+    pub activity: Activity,
     pub message: String,
     pub issued: u64,
     pub expires: u64,
@@ -174,7 +186,11 @@ impl State {
         Ok(s)
     }
     pub fn status(&self) -> Status {
-        self.status.clone()
+        let mut status = self.status.clone();
+        if self.failures > 0 {
+            status.activity = Activity::Failed;
+        }
+        status
     }
     pub fn pair(&self, domain: &str) -> Option<Pair> {
         if self.domain == domain && now() >= self.status.issued && now() < self.status.expires {
@@ -212,6 +228,7 @@ impl State {
         staged.ari = false;
         staged.ari_poll = 0;
         staged.status = Status {
+            activity: Activity::Idle,
             issued,
             expires,
             next,

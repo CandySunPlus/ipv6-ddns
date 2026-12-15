@@ -548,12 +548,23 @@ pub fn listener() -> Result<UnixListener> {
 }
 
 pub fn local_time(unix: u64) -> String {
+    format_local(unix, false)
+}
+pub fn local_date_time(unix: u64) -> String {
+    format_local(unix, true)
+}
+fn format_local(unix: u64, date: bool) -> String {
     let mut time: libc::tm = unsafe { std::mem::zeroed() };
     let seconds = unix as libc::time_t;
     if unsafe { libc::localtime_r(&seconds, &mut time) }.is_null() {
         return "—".into();
     }
-    format!("{:02}:{:02}", time.tm_hour, time.tm_min)
+    let clock = format!("{:02}:{:02}", time.tm_hour, time.tm_min);
+    if date {
+        format!("{:02}-{:02} {clock}", time.tm_mon + 1, time.tm_mday)
+    } else {
+        clock
+    }
 }
 
 #[cfg(test)]

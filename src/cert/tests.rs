@@ -98,11 +98,13 @@ fn issue_retry_rotate_export() {
         s.status.next = 0;
         s.attempt(&c, write, roots.clone(), |_| Ok(pair));
         assert_eq!(s.pair(HOST).unwrap().chain, first.chain);
+        assert_eq!(s.status().activity, Activity::Failed);
         assert!(s.status.next > now());
     }
     s.status.next = 0;
     s.attempt(&c, save, roots.clone(), |_| Ok(next.clone()));
     assert_eq!(s.pair(HOST).unwrap().chain, next.chain);
+    assert_eq!(s.status().activity, Activity::Idle);
     assert!(public.matching_key(next.clone()).is_err());
     let mut changed = c;
     changed.settings.domain = "other.example.test".into();

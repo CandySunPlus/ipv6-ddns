@@ -26,7 +26,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSTimer};
 use super::{Result, error, network, platform, service};
 
 const WIDTH: f64 = 486.0;
-const COMPACT_HEIGHT: f64 = 171.0;
+const COMPACT_HEIGHT: f64 = 191.0;
 const SETTINGS_HEIGHT: f64 = 647.0;
 
 static SHOW: AtomicBool = AtomicBool::new(false);
@@ -53,6 +53,7 @@ struct Widgets {
     badge: Retained<NSTextField>,
     detail: Retained<NSTextField>,
     times: Retained<NSTextField>,
+    https: Retained<NSTextField>,
     toggle: Retained<NSButton>,
     run: Retained<NSButton>,
     settings_title: Retained<NSTextField>,
@@ -251,8 +252,9 @@ fn build_widgets(mtm: MainThreadMarker, view: &NSView) -> Widgets {
         ),
         detail: label(mtm, "", rect(75.0, 56.0, 377.0, 35.0), 13.0, false, &ink),
         times: label(mtm, "", rect(75.0, 92.0, 377.0, 17.0), 11.0, false, &muted),
-        toggle: button(mtm, "展开设置", rect(16.0, 125.0, 108.0, 32.0)),
-        run: button(mtm, "立即运行", rect(358.0, 125.0, 112.0, 32.0)),
+        https: label(mtm, "", rect(75.0, 112.0, 377.0, 19.0), 12.0, false, &ink),
+        toggle: button(mtm, "展开设置", rect(16.0, 145.0, 108.0, 32.0)),
+        run: button(mtm, "立即运行", rect(358.0, 145.0, 112.0, 32.0)),
         settings_title: label(
             mtm,
             "同步设置",
@@ -378,6 +380,7 @@ fn build_widgets(mtm: MainThreadMarker, view: &NSView) -> Widgets {
         &widgets.badge,
         &widgets.detail,
         &widgets.times,
+        &widgets.https,
         &widgets.toggle,
         &widgets.run,
         &widgets.settings_title,
@@ -1141,6 +1144,14 @@ impl Controller {
             },
         );
         let ui = self.ui();
+        text(
+            &widgets.https,
+            &ui.snapshot.https_summary(
+                installed && initialized,
+                ipv6_ddns::cert::now(),
+                platform::local_date_time,
+            ),
+        );
         text(&widgets.tls_status, &ui.snapshot.tls_status.message);
         text(&widgets.tls_dates, &ui.snapshot.tls_status.dates());
         drop(ui);

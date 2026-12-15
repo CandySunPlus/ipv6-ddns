@@ -29,8 +29,10 @@ impl Engine {
                 s = self.tls.status()
             }
             if self.tls_broken {
+                s.activity = ipv6_ddns::cert::Activity::Unreadable;
                 s.message = "无法读取证书存储".into()
             } else if self.tls_busy {
+                s.activity = ipv6_ddns::cert::Activity::Busy;
                 s.message = "正在处理证书或清理 TXT…".into()
             } else if !c.settings.auto_tls && !self.tls.pending() {
                 s = Default::default();

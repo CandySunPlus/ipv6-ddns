@@ -47,15 +47,17 @@ const LINE: u32 = rgb(222, 222, 222);
 const SUCCESS: u32 = rgb(15, 114, 59);
 const ERROR: u32 = rgb(171, 42, 50);
 const WIDTH: i32 = 486;
-const COMPACT_HEIGHT: i32 = 171;
+const HTTPS_ROW: i32 = 22;
+const COMPACT_HEIGHT: i32 = 171 + HTTPS_ROW;
 
 const STATE: usize = 0;
 const BADGE: usize = 1;
 const DETAIL: usize = 2;
 const TIMES: usize = 3;
-const TOGGLE: usize = 4;
-const RUN: usize = 5;
-const SETTINGS: usize = 6;
+const HTTPS: usize = 4;
+const TOGGLE: usize = 5;
+const RUN: usize = 6;
+const SETTINGS: usize = 7;
 const PROVIDER_LABEL: usize = SETTINGS + 1;
 const PROVIDER: usize = PROVIDER_LABEL + 1;
 const HOST_LABEL: usize = PROVIDER + 1;
@@ -100,6 +102,7 @@ const WIDGETS: &[(usize, Kind, &str, [i32; 4])] = &[
     (BADGE, Label, "", [325, 31, 127, 19]),
     (DETAIL, Label, "", [75, 56, 377, 35]),
     (TIMES, Label, "", [75, 92, 377, 17]),
+    (HTTPS, Label, "", [75, 112, 377, 20]),
     (TOGGLE, Button, "展开设置", [16, 125, 108, 32]),
     (RUN, Primary, "立即运行", [358, 125, 112, 32]),
     (SETTINGS, Label, "同步设置", [32, 184, 422, 24]),
@@ -227,7 +230,7 @@ fn scale(pixels: i32, dpi: u32) -> i32 {
 }
 
 fn settings_height(provider: Provider) -> i32 {
-    601 + if provider == Provider::Aliyun { 44 } else { 0 }
+    601 + HTTPS_ROW + if provider == Provider::Aliyun { 44 } else { 0 }
 }
 
 fn window_size(dpi: u32, expanded: bool, provider: Provider) -> (i32, i32) {
@@ -504,13 +507,16 @@ impl Ui {
             font("Consolas", 15, false, dpi),
         ];
         for &(id, _, _, [x, mut y, width, height]) in WIDGETS {
+            if id >= TOGGLE {
+                y += HTTPS_ROW;
+            }
             if self.provider == Provider::Aliyun && id >= FILTER {
                 y += 44;
             }
             let font_id = match id {
                 STATE => 1,
                 SETTINGS => 2,
-                TIMES | HINT | TLS_HINT | TLS_STATUS | TLS_DATES => 3,
+                TIMES | HTTPS | HINT | TLS_HINT | TLS_STATUS | TLS_DATES => 3,
                 BADGE => 4,
                 SUFFIX => 5,
                 _ => 0,
@@ -994,6 +1000,14 @@ impl Ui {
             (None, None) => String::new(),
         };
         text(self.widgets[TIMES], &times);
+        text(
+            self.widgets[HTTPS],
+            &self.snapshot.https_summary(
+                self.installed && self.initialized,
+                ipv6_ddns::cert::now(),
+                |t| format_local(t, true),
+            ),
+        );
         text(self.widgets[TLS_STATUS], &self.snapshot.tls_status.message);
         text(self.widgets[TLS_DATES], &self.snapshot.tls_status.dates());
         let active = !matches!(
@@ -1152,7 +1166,13 @@ impl Ui {
         unsafe {
             FillRect(dc, &paint.rcPaint, self.brushes[0]);
         }
-        rounded(dc, bounds(16, 16, 470, 114), scale(9, self.dpi), CARD, LINE);
+        rounded(
+            dc,
+            bounds(16, 16, 470, 114 + HTTPS_ROW),
+            scale(9, self.dpi),
+            CARD,
+            LINE,
+        );
         let color = self.state().2;
         let mark = bounds(40, 41, 56, 57);
         rounded(
@@ -1167,7 +1187,7 @@ impl Ui {
         if self.expanded {
             rounded(
                 dc,
-                bounds(16, 170, 470, settings_height(self.provider) - 9),
+                bounds(16, 170 + HTTPS_ROW, 470, settings_height(self.provider) - 9),
                 scale(9, self.dpi),
                 CARD,
                 LINE,
@@ -1272,7 +1292,15 @@ impl Drop for Ui {
 }
 
 fn local_time(unix: u64) -> String {
-    let ticks = (unix + 11_644_473_600) * 10_000_000;
+    format_local(unix, false)
+}
+fn format_local(unix: u64, date: bool) -> String {
+    let Some(ticks) = unix
+        .checked_add(11_644_473_600)
+        .and_then(|t| t.checked_mul(10_000_000))
+    else {
+        return "—".into();
+    };
     let time = FILETIME {
         dwLowDateTime: ticks as u32,
         dwHighDateTime: (ticks >> 32) as u32,
@@ -1284,7 +1312,12 @@ fn local_time(unix: u64) -> String {
     {
         return "—".into();
     }
-    format!("{:02}:{:02}", local.wHour, local.wMinute)
+    let clock = format!("{:02}:{:02}", local.wHour, local.wMinute);
+    if date {
+        format!("{:02}-{:02} {clock}", local.wMonth, local.wDay)
+    } else {
+        clock
+    }
 }
 
 unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
