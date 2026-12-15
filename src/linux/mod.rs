@@ -25,6 +25,26 @@ fn command() -> Result<()> {
             platform::require_root()?;
             tui::launch()
         }
+        Some("--remote-status") => {
+            let reply = service::client(ipv6_ddns::Request::Status)?;
+            if let Some(message) = reply.error {
+                return Err(message);
+            }
+            let candidates = network::candidates()?;
+            let status = ipv6_ddns::remote::status(
+                &reply.snapshot,
+                &candidates,
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|_| "系统时间无效。".to_string())?
+                    .as_secs(),
+            );
+            println!(
+                "{}",
+                serde_json::to_string(&status).map_err(|_| "无法编码远控状态。".to_string())?
+            );
+            Ok(())
+        }
         Some("--service") => service::run(),
         Some("install") => platform::install(),
         Some("uninstall") => platform::uninstall(),

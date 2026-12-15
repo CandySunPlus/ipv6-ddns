@@ -1,0 +1,89 @@
+name: Verified macOS packages
+on:
+  push:
+    branches: [test/ipv6-r2-macos-sign]
+permissions:
+  contents: read
+jobs:
+  build:
+    outputs:
+      digest: ${{ steps.stage.outputs.digest }}
+    if: github.repository == 'CandySunPlus/ipv6-ddns' && github.ref == 'refs/heads/test/ipv6-r2-macos-sign' && github.event.created && !github.event.deleted
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: LewisOrton/tailremote
+          ref: 4535e56e3175387865e29c54324155e3ea98a42e
+          path: upstream
+          persist-credentials: false
+      - id: stage
+        run: |
+          cargo test --locked
+          sh scripts/package-macos.sh --stage-only
+          echo "99815c1a660860f2c3671a132f14aabde93ca04029699d3fa27a65c2f6e4d458  scripts/tailremote.patch" | shasum -a 256 -c -
+          git -C upstream apply --index ../scripts/tailremote.patch
+          test "$(git -C upstream write-tree)" = "ac025a61a1cd9cc81e0016321e32db9b7c059a8d"
+          npm install -g esbuild@0.28.2
+          command -v xz
+          cd upstream
+          ./tailrtc/scripts/build_mbedtls_min.sh
+          STAGE_UNSIGNED=1 bash macos/build.sh --release
+          cd ..
+          mkdir staging
+          ditto "dist/IPv6 DDNS.app" "staging/IPv6 DDNS.app"
+          ditto upstream/macos/.build/TailRemote.app staging/TailRemote.app
+          cp -R licenses/tailremote staging/TailRemote.app/Contents/Resources/Licenses
+          ditto -c -k --keepParent staging staging.zip
+          echo "digest=$(shasum -a 256 staging.zip | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: unsigned-stage
+          path: staging.zip
+          retention-days: 1
+  sign:
+    needs: build
+    runs-on: macos-26
+    environment: release
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/sign-macos.sh
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: unsigned-stage
+      - name: Verify inputs and isolate the unsigned apps
+        env:
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          echo "$DIGEST  staging.zip" | shasum -a 256 -c -
+          mkdir payload
+          ditto -x -k staging.zip payload
+          test -z "$(find payload -type l -print)"
+          echo "96af69c1f9c116934131a304e44d0fc0d3f170af7d30b5b59a3496da22e78bf9  scripts/sign-macos.sh" | shasum -a 256 -c -
+      - run: /bin/bash scripts/sign-macos.sh "payload/staging/IPv6 DDNS.app" payload/staging/TailRemote.app
+        shell: bash
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+      - run: |
+          shasum -a 256 dist/*.dmg > dist/SHA256SUMS
+          echo "$GITHUB_SHA" > dist/source-commit.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: notarized-macos
+          path: dist/
+          if-no-files-found: error

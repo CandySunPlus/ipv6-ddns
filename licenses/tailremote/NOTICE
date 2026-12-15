@@ -1,0 +1,7 @@
+TailRemote — https://github.com/LewisOrton/tailremote
+Upstream revision 4535e56e3175387865e29c54324155e3ea98a42e, AGPL-3.0.
+Modified 2026-12-15: gateway-only Direct transport, IPv6 gateway,
+regression tests and a staging mode for independent macOS signing.
+Corresponding source: check out that exact upstream revision and apply
+scripts/tailremote.patch from the same ipv6-ddns commit as this notice.
+The workflow in .github/workflows/macos.yml records the build steps.

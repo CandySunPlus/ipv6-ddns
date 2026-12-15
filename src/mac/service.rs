@@ -98,6 +98,7 @@ impl Engine {
         }
         self.published = None;
         self.reconcile_source();
+        self.snapshot.remote_publication = None;
         self.snapshot.phase = Phase::Idle;
         self.snapshot.message.clear();
         self.snapshot.address = None;
@@ -126,8 +127,10 @@ fn start_update(engine: &Shared, state: &mut Engine) {
             select_address(&config.settings.address, &candidates).map_err(str::to_owned)
         });
         let address = current.as_ref().ok().copied();
-        let outcome = current.and_then(|address| ipv6_ddns::dns::update(&config, address));
+        let outcome =
+            current.and_then(|address| ipv6_ddns::dns::update_with_publication(&config, address));
         let mut state = engine.lock().unwrap();
+        state.snapshot.remote_publication = None;
         state.snapshot.address = address;
         state.snapshot.last_run = Some(now());
         if outcome.is_ok() {
@@ -135,7 +138,17 @@ fn start_update(engine: &Shared, state: &mut Engine) {
             state.reconcile_source();
         }
         let (phase, message, seconds) = match outcome {
-            Ok(message) => (Phase::Success, message.to_owned(), INTERVAL),
+            Ok(result) => {
+                state.snapshot.remote_publication = address.and_then(|address| {
+                    ipv6_ddns::remote::Publication::new(
+                        &config.settings.domain,
+                        address,
+                        state.snapshot.last_run.unwrap(),
+                        result.dns_only,
+                    )
+                });
+                (Phase::Success, result.message.to_owned(), INTERVAL)
+            }
             Err(message) => (Phase::Failed, message, RETRY),
         };
         state.snapshot.phase = phase;

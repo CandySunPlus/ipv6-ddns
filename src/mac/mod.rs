@@ -14,6 +14,26 @@ fn error(action: &str, err: impl Display) -> String {
 pub fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
+        Some("--remote-status") => (|| -> Result<()> {
+            let reply = service::client(ipv6_ddns::Request::Status)?;
+            if let Some(message) = reply.error {
+                return Err(message);
+            }
+            let candidates = network::candidates()?;
+            let status = ipv6_ddns::remote::status(
+                &reply.snapshot,
+                &candidates,
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|_| "系统时间无效。".to_string())?
+                    .as_secs(),
+            );
+            println!(
+                "{}",
+                serde_json::to_string(&status).map_err(|_| "无法编码远控状态。".to_string())?
+            );
+            Ok(())
+        })(),
         Some("--service") => service::run(),
         Some("--install-admin") => platform::install(args.get(1).map_or("", String::as_str)),
         Some("--auto-on-admin") => platform::set_auto(true),

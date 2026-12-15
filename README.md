@@ -197,3 +197,15 @@ python3 prototypes/preview-ui.py
 ```sh
 python3 prototypes/tui.py
 ```
+
+## 独立 IPv6 远控实验版
+
+macOS 和 Windows 的 --remote-status 只读现有本地服务状态并重查本机网卡。publication 为空时不得开放公网。默认没有公网监听器，启动应用或安装 DDNS 服务不会启动网关。配套源码由 scripts/tailremote.patch 应用到 LewisOrton/tailremote 的 4535e56e3175387865e29c54324155e3ea98a42e，使用及限制见补丁中的 gateway/README.md。TailRemote 及网关独立安装，不能控制首次登录界面。
+
+## macOS 发布签名与升级验收
+
+旧的 ad hoc 打包已移除。scripts/package-macos.sh 默认要求正式签名和公证，--stage-only 仅供无凭据的构建阶段生成中间文件，不能分发。工作流 .github/workflows/macos.yml 仅在目标仓库首次创建 test/ipv6-r2-macos-sign 分支时触发，构建与签名在不同临时运行器，生成两份 DMG，不创建 Release。签名使用 release 环境并遵守已有分支限制和审批规则。在该环境安全导入原 Developer ID Application 的 MACOS_CERT_P12（base64）、MACOS_CERT_PASSWORD、固定 APPLE_TEAM_ID、APPLE_ID、APPLE_APP_PASSWORD。不要向聊天或仓库提交私钥。签名脚本只查临时钥匙串，匹配证书必须唯一，验证 Team ID、Developer ID 证书链要求和标识符，开启 hardened runtime 和时间戳，公证并装订 App 与 DMG。新增未审查嵌套 Mach-O 时停止，未来需逐一锁定其标识并由内向外签名。
+
+固定安装 /Applications/IPv6 DDNS.app（com.ipv6ddns.app）和 /Applications/TailRemote.app（com.reddawn.tailremote）。DDNS 守护程序是同一可执行文件复制到 /Library/PrivilegedHelperTools/IPv6-DDNS。TailRemote 的 com.reddawn.tailremote.daemon 是启动标签，使用同一个 Contents/MacOS/TailRemote 二进制。真正申请录屏和辅助功能权限的是 TailRemote。不要用另一个团队的上游更新覆盖此构建。
+
+验收需使用已授权的正式 Mac。升级前后分别对上述 App 执行 codesign -dv --verbose=4、codesign -dr - 和 codesign --verify --deep --strict，核对标识、团队及指定要求。在原路径覆盖升级，重启应用，用已授权会话实际验证屏幕画面和可撤销输入，并确认系统隐私设置中没有重复授权请求。首次安装仍需授权，旧版临时签名、原团队不同、新 helper 或系统策略变化均可能需要再次授权。锁屏、注销与冷启动首次登录必须分开记录。

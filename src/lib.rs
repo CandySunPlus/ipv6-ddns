@@ -8,6 +8,7 @@ pub mod aliyun;
 pub mod cloudflare;
 mod config;
 pub mod dns;
+pub mod remote;
 
 pub use config::{Config, Credentials, Provider};
 
@@ -175,6 +176,9 @@ pub struct Snapshot {
     pub message: String,
     pub address: Option<Ipv6Addr>,
     pub last_run: Option<u64>,
+    /// Credential-free proof, never a request to open a public listener.
+    #[serde(default)]
+    pub remote_publication: Option<remote::Publication>,
     pub next_run: Option<u64>,
     #[cfg(any(windows, target_os = "macos"))]
     #[serde(default)]

@@ -107,6 +107,7 @@ impl Engine {
         if only_source_changed {
             return Ok(());
         }
+        self.snapshot.remote_publication = None;
         self.snapshot.phase = Phase::Idle;
         self.snapshot.message.clear();
         self.snapshot.address = None;
@@ -135,8 +136,9 @@ fn start_update(engine: &Shared, state: &mut Engine) {
             select_address(&config.settings.address, &candidates).map_err(str::to_owned)
         });
         let address = current.as_ref().ok().copied();
-        let outcome = current.and_then(|address| dns::update(&config, address));
+        let outcome = current.and_then(|address| dns::update_with_publication(&config, address));
         let mut state = engine.lock().unwrap();
+        state.snapshot.remote_publication = None;
         state.snapshot.address = address;
         state.snapshot.last_run = Some(now());
         if outcome.is_ok() {
@@ -144,7 +146,17 @@ fn start_update(engine: &Shared, state: &mut Engine) {
             state.source_due = Some(Instant::now());
         }
         let (phase, message, seconds) = match outcome {
-            Ok(message) => (Phase::Success, message.to_owned(), INTERVAL),
+            Ok(result) => {
+                state.snapshot.remote_publication = address.and_then(|address| {
+                    ipv6_ddns::remote::Publication::new(
+                        &config.settings.domain,
+                        address,
+                        state.snapshot.last_run.unwrap(),
+                        result.dns_only,
+                    )
+                });
+                (Phase::Success, result.message.to_owned(), INTERVAL)
+            }
             Err(message) => (Phase::Failed, message, RETRY),
         };
         state.snapshot.phase = phase;
@@ -275,6 +287,22 @@ fn serve(pipe: Handle, engine: Shared) {
             DisconnectNamedPipe(pipe.0);
         }
     }
+}
+
+pub fn remote_status() -> Result<Reply> {
+    let service = platform::open_service(ServiceAccess::QUERY_STATUS)
+        .map_err(|e| error("打开 Windows 服务失败", e))?;
+    let status = service
+        .query_status()
+        .map_err(|e| error("读取服务状态失败", e))?;
+    if status.current_state != ServiceState::Running {
+        return Err("服务未运行。".into());
+    }
+    exchange(
+        PIPE,
+        status.process_id.ok_or("服务进程不可用。")?,
+        Request::Status,
+    )
 }
 
 pub fn client(request: Request) -> Result<Reply> {

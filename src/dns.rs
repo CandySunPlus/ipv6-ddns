@@ -114,6 +114,16 @@ fn aliyun_request(
 /// Perform a single DNS synchronization through the common rustls HTTPS stack.
 /// Provider-specific business logic also exposes callback seams for offline use.
 pub fn update(config: &Config, address: Ipv6Addr) -> Result<&'static str, String> {
+    update_with_publication(config, address).map(|result| result.message)
+}
+
+pub struct SyncResult {
+    pub message: &'static str,
+    pub dns_only: bool,
+}
+
+/// Preserve ordinary DDNS behavior; missing proxy metadata only disables remote use.
+pub fn update_with_publication(config: &Config, address: Ipv6Addr) -> Result<SyncResult, String> {
     if config.settings.provider != config.credentials.provider() {
         return Err("DNS 服务商与凭据类型不匹配，请重新保存设置。".into());
     }
@@ -121,7 +131,8 @@ pub fn update(config: &Config, address: Ipv6Addr) -> Result<&'static str, String
     let domain = &config.settings.domain;
     match &config.credentials {
         Credentials::Cloudflare { token } => {
-            cloudflare::update(domain, address, |method, path, body| {
+            let mut dns_only = false;
+            let message = cloudflare::update(domain, address, |method, path, body| {
                 let request = agent
                     .request(
                         method,
@@ -134,14 +145,23 @@ pub fn update(config: &Config, address: Ipv6Addr) -> Result<&'static str, String
                     None => request.call(),
                 };
                 let (status, value) = response(result, "Cloudflare")?;
-                cloudflare_response(status, value)
-            })
+                let result = cloudflare_response(status, value)?;
+                if path.contains("/dns_records") {
+                    dns_only = crate::remote::cloudflare_dns_only(&result, domain, address);
+                }
+                Ok(result)
+            })?;
+            Ok(SyncResult { message, dns_only })
         }
         Credentials::Aliyun {
             access_key_id,
             access_key_secret,
         } => aliyun::update(domain, address, |action, parameters| {
             aliyun_request(&agent, action, parameters, access_key_id, access_key_secret)
+        })
+        .map(|message| SyncResult {
+            message,
+            dns_only: true,
         }),
     }
 }
