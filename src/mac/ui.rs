@@ -56,6 +56,7 @@ struct Widgets {
     https: Retained<NSTextField>,
     remote: Retained<NSButton>,
     entry: Retained<NSButton>,
+    recovery: Retained<NSButton>,
     toggle: Retained<NSButton>,
     run: Retained<NSButton>,
     settings_title: Retained<NSTextField>,
@@ -256,8 +257,9 @@ fn build_widgets(mtm: MainThreadMarker, view: &NSView) -> Widgets {
         times: label(mtm, "", rect(75.0, 92.0, 377.0, 17.0), 11.0, false, &muted),
         https: label(mtm, "", rect(75.0, 112.0, 377.0, 19.0), 12.0, false, &ink),
         toggle: button(mtm, "展开设置", rect(16.0, 145.0, 108.0, 32.0)),
-        remote: button(mtm, "开启远控", rect(129.0, 145.0, 126.0, 32.0)),
-        entry: button(mtm, "入口", rect(260.0, 145.0, 92.0, 32.0)),
+        remote: button(mtm, "开启远控", rect(124.0, 145.0, 93.0, 32.0)),
+        entry: button(mtm, "入口", rect(217.0, 145.0, 52.0, 32.0)),
+        recovery: button(mtm, "登录恢复", rect(269.0, 145.0, 89.0, 32.0)),
         run: button(mtm, "立即运行", rect(358.0, 145.0, 112.0, 32.0)),
         settings_title: label(
             mtm,
@@ -388,6 +390,7 @@ fn build_widgets(mtm: MainThreadMarker, view: &NSView) -> Widgets {
         &widgets.toggle,
         &widgets.remote,
         &widgets.entry,
+        &widgets.recovery,
         &widgets.run,
         &widgets.settings_title,
         &widgets.provider_label,
@@ -558,6 +561,12 @@ define_class!(
             crate::embedded::action(&snapshot,false);
             self.render();
         }
+        #[unsafe(method(remoteRecovery:))]
+        fn remote_recovery(&self,_sender:&AnyObject){
+            let snapshot=self.ui().snapshot.clone();
+            crate::embedded::recovery(&snapshot);
+            self.render();
+        }
         #[unsafe(method(remoteEntry:))]
         fn remote_entry(&self, _sender:&AnyObject){
             let snapshot=self.ui().snapshot.clone();
@@ -662,12 +671,12 @@ define_class!(
             let alert = NSAlert::new(MainThreadMarker::new().expect("main thread"));
             alert.setMessageText(&NSString::from_str("卸载服务"));
             alert.setInformativeText(&NSString::from_str(
-                "卸载会停止后台同步，删除本机保存的设置和登录启动项。\n\n要卸载 IPv6 DDNS 服务吗？",
+                "卸载会停止后台同步，删除本机保存的设置、远控恢复凭据和登录启动项。\n\n要卸载 IPv6 DDNS 服务吗？",
             ));
             alert.setAlertStyle(NSAlertStyle::Warning);
             alert.addButtonWithTitle(&NSString::from_str("取消"));
             alert.addButtonWithTitle(&NSString::from_str("卸载"));
-            if alert.runModal() == NSAlertSecondButtonReturn {
+            if alert.runModal() == NSAlertSecondButtonReturn && crate::embedded::stop_before_uninstall() {
                 self.work(Work::Uninstall, None);
             }
         }
@@ -1184,6 +1193,7 @@ impl Controller {
         widgets.auto_tls.setEnabled(editable);
         let (label, live) = crate::embedded::state(&self.ui().snapshot);
         title(&widgets.remote, label);
+        title(&widgets.recovery, crate::embedded::recovery_label());
         widgets.entry.setEnabled(live);
         widgets.run.setEnabled(ready && (!installed || initialized));
         widgets.save.setEnabled(installed && initialized && ready);
@@ -1212,7 +1222,7 @@ impl Controller {
         let poll = {
             let mut ui = self.ui();
             ui.ticks += 1;
-            self.ivars().window.isVisible()
+            (self.ivars().window.isVisible() || crate::embedded::monitoring())
                 && ui.installed
                 && ui.pending.is_none()
                 && ui.ticks.is_multiple_of(2)
@@ -1357,6 +1367,8 @@ fn setup(hidden: bool, lock: File) -> Result<Retained<Controller>> {
     unsafe {
         widgets.remote.setTarget(Some(&controller));
         widgets.remote.setAction(Some(sel!(remoteSession:)));
+        widgets.recovery.setTarget(Some(&controller));
+        widgets.recovery.setAction(Some(sel!(remoteRecovery:)));
         widgets.entry.setTarget(Some(&controller));
         widgets.entry.setAction(Some(sel!(remoteEntry:)));
         widgets.toggle.setTarget(Some(&controller));
@@ -1394,6 +1406,7 @@ fn setup(hidden: bool, lock: File) -> Result<Retained<Controller>> {
             true,
         );
     }
+    crate::embedded::initialize(hidden);
     controller.render();
     if !hidden {
         controller.show();

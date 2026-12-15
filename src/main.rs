@@ -2,6 +2,8 @@
 
 #[cfg(any(windows, target_os = "macos", test))]
 mod embedded;
+#[cfg(any(windows, target_os = "macos"))]
+mod resume_vault;
 #[cfg(windows)]
 #[path = "win/mod.rs"]
 mod win;

@@ -55,6 +55,7 @@ struct Session {
     host: Worker,
     domain: String,
     token: String,
+    ca: String,
     last: Arc<Mutex<Option<Instant>>>,
 }
 impl Session {
@@ -64,6 +65,7 @@ impl Session {
         ddns: &Path,
         domain: String,
         ca: String,
+        previous: Option<String>,
     ) -> Result<Self, &'static str> {
         if ca.len() > 8192
             || ca.matches("-----BEGIN").count() != 1
@@ -74,7 +76,13 @@ impl Session {
         }
         let mut bytes = [0; 48];
         getrandom::getrandom(&mut bytes).map_err(|_| "无法创建会话")?;
-        let secret: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let mut secret: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        if let Some(token) = previous {
+            if token.len() != 32 || !token.bytes().all(|v| v.is_ascii_hexdigit()) {
+                return Err("无效口令");
+            }
+            secret.replace_range(..32, &token);
+        }
         let cfg = serde_json::to_vec(&serde_json::json!({
             "ddns": ddns, "domain": domain, "ca": ca,
             "bridge": &secret[32..64], "proof": &secret[64..]
@@ -98,6 +106,7 @@ impl Session {
             host,
             domain,
             token: secret[..32].into(),
+            ca,
             last,
         })
     }
@@ -148,19 +157,185 @@ thread_local! {
  static SESSION: RefCell<Option<Session>>=const {RefCell::new(None)};
  static LABEL: RefCell<&'static str>=const {RefCell::new("开启远控")};
 }
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Profile {
+    domain: String,
+    ca: String,
+    token: String,
+}
+impl Profile {
+    fn decode(bytes: &[u8]) -> Result<Self, ()> {
+        let p: Self = serde_json::from_slice(bytes).map_err(|_| ())?;
+        if p.token.len() != 32
+            || !p.token.bytes().all(|v| v.is_ascii_hexdigit())
+            || ipv6_ddns::dns_name(&p.domain).as_deref() != Ok(p.domain.as_str())
+        {
+            return Err(());
+        }
+        Ok(p)
+    }
+    fn can_start(&self, s: &Snapshot) -> bool {
+        s.settings
+            .as_ref()
+            .is_some_and(|v| v.auto_tls && v.domain == self.domain)
+            && valid(s, &self.domain)
+    }
+}
+#[derive(Default)]
+enum Recovery {
+    #[default]
+    Off,
+    Waiting(Profile),
+    Saved,
+    Unavailable,
+}
+thread_local! {static RECOVERY:RefCell<Recovery>=const{RefCell::new(Recovery::Off)};}
+pub fn monitoring() -> bool {
+    RECOVERY.with_borrow(|r| matches!(r, Recovery::Waiting(_)))
+        || SESSION.with_borrow(Option::is_some)
+}
+pub fn recovery_label() -> &'static str {
+    RECOVERY.with_borrow(|r| match r {
+        Recovery::Off => "登录恢复",
+        Recovery::Waiting(_) => "取消恢复",
+        Recovery::Saved => "撤销恢复",
+        Recovery::Unavailable => "检查凭据",
+    })
+}
+impl Recovery {
+    fn from_storage(login: bool, result: Result<Option<Profile>, ()>) -> Self {
+        match result {
+            Ok(None) => Self::Off,
+            Ok(Some(p)) if login => Self::Waiting(p),
+            Ok(Some(_)) => Self::Saved,
+            Err(_) => Self::Unavailable,
+        }
+    }
+    fn take_ready(&mut self, s: &Snapshot) -> Option<Profile> {
+        let Self::Waiting(p) = self else { return None };
+        if !p.can_start(s) {
+            return None;
+        }
+        let profile = p.clone();
+        *self = Self::Saved;
+        Some(profile)
+    }
+}
+#[cfg(any(windows, target_os = "macos"))]
+fn read_profile() -> Result<Option<Profile>, ()> {
+    crate::resume_vault::read().and_then(|v| v.map(|b| Profile::decode(&b)).transpose())
+}
+#[cfg(any(windows, target_os = "macos"))]
+pub fn initialize(login: bool) {
+    RECOVERY.set(Recovery::from_storage(login, read_profile()));
+}
+#[cfg(any(windows, target_os = "macos"))]
+fn resume(s: &Snapshot) {
+    let profile = RECOVERY.with_borrow_mut(|r| r.take_ready(s));
+    let Some(p) = profile else { return };
+    // A stored credential may have been revoked while waiting for fresh DNS.
+    let current = read_profile();
+    if current.as_ref().ok().and_then(Option::as_ref) != Some(&p) {
+        RECOVERY.set(Recovery::from_storage(false, current));
+        LABEL.set("凭据已变");
+        return;
+    }
+    if let (Some((host, gate)), Ok(ddns)) = (paths(), std::env::current_exe())
+        && let Ok(session) = Session::start(&host, &gate, &ddns, p.domain, p.ca, Some(p.token))
+    {
+        SESSION.set(Some(session));
+    } else {
+        LABEL.set("恢复失败")
+    }
+}
+#[cfg(any(windows, target_os = "macos"))]
+pub fn recovery(s: &Snapshot) {
+    use rfd::{MessageButtons, MessageDialog, MessageDialogResult};
+    let dialog = || MessageDialog::new().set_title("登录后自动恢复远控");
+    let confirm = |message: &str| {
+        dialog()
+            .set_description(message)
+            .set_buttons(MessageButtons::OkCancel)
+            .show()
+            == MessageDialogResult::Ok
+    };
+    if !RECOVERY.with_borrow(|r| matches!(r, Recovery::Off)) {
+        if !confirm("停止本机当前远控并删除保存的恢复凭据？下次重新开启将生成新口令。")
+        {
+            return;
+        }
+        SESSION.take();
+        RECOVERY.set(Recovery::Unavailable);
+        if crate::resume_vault::remove().is_ok() {
+            RECOVERY.set(Recovery::Off);
+            LABEL.set("开启远控");
+        } else {
+            dialog()
+                .set_description(
+                    "远控已停止，但凭据删除失败。下次登录仍可能恢复，请检查本机凭据存储并重试。",
+                )
+                .show();
+        }
+        return;
+    }
+    if !state(s).1 {
+        dialog()
+            .set_description("请先手动开启远控，确认连接正常后再启用登录恢复。")
+            .show();
+        return;
+    }
+    let Some(profile) = SESSION.with_borrow(|slot| {
+        slot.as_ref().map(|x| Profile {
+            domain: x.domain.clone(),
+            ca: x.ca.clone(),
+            token: x.token.clone(),
+        })
+    }) else {
+        return;
+    };
+    if !confirm(&format!(
+        "仅在此用户登录后，为 {} 自动恢复当前桌面远控？本次口令、域名及客户端 CA 将保存在本机钥匙串或凭据管理器。每次仍验证 HTTPS、AAAA 和客户端证书。退出仅中断本次连接，永久关闭或轮换请点「撤销恢复」。",
+        profile.domain
+    )) {
+        return;
+    }
+    if !SESSION.with_borrow(|slot| {
+        slot.as_ref()
+            .is_some_and(|x| x.ready() && x.token == profile.token)
+    }) {
+        return;
+    }
+    if serde_json::to_vec(&profile).is_ok_and(|mut b| crate::resume_vault::add(&mut b).is_ok()) {
+        RECOVERY.set(Recovery::Saved);
+    } else {
+        dialog()
+            .set_description("无法保存恢复凭据。请检查钥匙串权限或凭据大小。")
+            .show();
+        initialize(false)
+    }
+}
+
 pub fn state(s: &Snapshot) -> (&'static str, bool) {
+    #[cfg(any(windows, target_os = "macos"))]
+    resume(s);
     SESSION.with_borrow_mut(|slot| {
         if let Some(session) = slot {
             match session.status(s) {
                 Ok(true) => return ("停止远控", true),
-                Ok(false) => return ("等待中 · 停止", false),
+                Ok(false) => return ("停止等待", false),
                 Err(reason) => {
                     *slot = None;
                     LABEL.set(reason)
                 }
             }
         }
-        (LABEL.with_borrow(|l| *l), false)
+        let label = RECOVERY.with_borrow(|r| match r {
+            Recovery::Waiting(_) => "等待验证",
+            Recovery::Saved if LABEL.with_borrow(|l| *l == "开启远控") => "恢复远控",
+            _ => LABEL.with_borrow(|l| *l),
+        });
+        (label, false)
     })
 }
 
@@ -200,6 +375,17 @@ pub fn action(s: &Snapshot, entry: bool) {
                 dialog().set_description(message).show();
             }
         }
+        return;
+    }
+    if SESSION.with_borrow(Option::is_none)
+        && RECOVERY.with_borrow(|r| matches!(r, Recovery::Saved))
+    {
+        initialize(true);
+        resume(s);
+        return;
+    }
+    if !RECOVERY.with_borrow(|r| matches!(r, Recovery::Off)) {
+        recovery(s);
         return;
     }
     LABEL.set("开启远控");
@@ -252,7 +438,7 @@ pub fn action(s: &Snapshot, entry: bool) {
         dialog().set_description("无法读取证书。").show();
         return;
     }
-    match Session::start(&host, &gate, &ddns, settings.domain.clone(), ca) {
+    match Session::start(&host, &gate, &ddns, settings.domain.clone(), ca, None) {
         Ok(session) => SESSION.set(Some(session)),
         Err(message) => {
             dialog().set_description(message).show();
@@ -277,8 +463,16 @@ fn pipe_session() {
         "gate",
         "case $line in *token*) exit 1;; *proof*) echo READY;; esac",
     );
-    let start =
-        |ca: &str| Session::start(&host, &gate, &host, "host.example.test".into(), ca.into());
+    let start = |ca: &str| {
+        Session::start(
+            &host,
+            &gate,
+            &host,
+            "host.example.test".into(),
+            ca.into(),
+            None,
+        )
+    };
     assert!(start("PRIVATE").is_err());
     let mut session = start("-----BEGIN CERTIFICATE-----").unwrap();
     for _ in 0..100 {
@@ -320,9 +514,66 @@ fn pipe_session() {
     assert_eq!(session.status(&s), Ok(false));
     s.settings.as_mut().unwrap().domain = "changed.example.test".into();
     assert!(session.status(&s).is_err());
+    let p = Profile {
+        domain: session.domain.clone(),
+        ca: session.ca.clone(),
+        token: session.token.clone(),
+    };
+    let saved = serde_json::to_vec(&p).unwrap();
+    let p = Profile::decode(&saved).unwrap();
+    assert!(!p.can_start(&s));
+    s.address = Some(address);
+    assert!(!p.can_start(&s));
+    s.settings.as_mut().unwrap().domain = p.domain.clone();
+    assert!(p.can_start(&s));
+    assert!(
+        Recovery::from_storage(true, Ok(None))
+            .take_ready(&s)
+            .is_none()
+    );
+    assert!(
+        Recovery::from_storage(true, Err(()))
+            .take_ready(&s)
+            .is_none()
+    );
+    assert!(
+        Recovery::from_storage(false, Ok(Some(p.clone())))
+            .take_ready(&s)
+            .is_none()
+    );
+    let mut login = Recovery::from_storage(true, Ok(Some(p.clone())));
+    assert!(login.take_ready(&Snapshot::default()).is_none());
+    assert!(login.take_ready(&s).is_some());
+    assert!(login.take_ready(&s).is_none());
+    s.settings.as_mut().unwrap().auto_tls = false;
+    assert!(!p.can_start(&s));
+    assert!(Profile::decode(b"{}").is_err());
     drop(session);
+    let restored =
+        Session::start(&host, &gate, &host, p.domain, p.ca, Some(p.token.clone())).unwrap();
+    assert!(restored.token == p.token);
+    drop(restored);
+    let rotated = start("-----BEGIN CERTIFICATE-----").unwrap();
+    assert!(rotated.token != p.token);
+    drop(rotated);
     for name in ["gate.closed", "host.closed"] {
         assert!(root.join(name).is_file())
     }
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn stop_before_uninstall() -> bool {
+    SESSION.take();
+    RECOVERY.set(Recovery::Unavailable);
+    if crate::resume_vault::remove().is_ok() {
+        RECOVERY.set(Recovery::Off);
+        true
+    } else {
+        rfd::MessageDialog::new()
+            .set_title("卸载已取消")
+            .set_description("未能确认已删除远控恢复凭据。请检查本机凭据存储再重试。")
+            .show();
+        false
+    }
 }

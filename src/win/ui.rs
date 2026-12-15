@@ -59,7 +59,8 @@ const TOGGLE: usize = 5;
 const RUN: usize = 6;
 const REMOTE: usize = 7;
 const ENTRY: usize = 8;
-const SETTINGS: usize = 9;
+const RECOVERY: usize = 9;
+const SETTINGS: usize = 10;
 const PROVIDER_LABEL: usize = SETTINGS + 1;
 const PROVIDER: usize = PROVIDER_LABEL + 1;
 const HOST_LABEL: usize = PROVIDER + 1;
@@ -107,8 +108,9 @@ const WIDGETS: &[(usize, Kind, &str, [i32; 4])] = &[
     (HTTPS, Label, "", [75, 112, 377, 20]),
     (TOGGLE, Button, "展开设置", [16, 125, 108, 32]),
     (RUN, Primary, "立即运行", [358, 125, 112, 32]),
-    (REMOTE, Button, "开启远控", [129, 125, 126, 32]),
-    (ENTRY, Button, "入口", [260, 125, 92, 32]),
+    (REMOTE, Button, "开启远控", [128, 125, 94, 32]),
+    (ENTRY, Button, "入口", [226, 125, 46, 32]),
+    (RECOVERY, Button, "登录恢复", [276, 125, 78, 32]),
     (SETTINGS, Label, "同步设置", [32, 184, 422, 24]),
     (PROVIDER_LABEL, Label, "DNS 服务商", [32, 220, 146, 20]),
     (PROVIDER, Combo, "", [183, 214, 271, 180]),
@@ -696,6 +698,10 @@ impl Ui {
 
     fn command(&mut self, id: usize) {
         match id {
+            RECOVERY => {
+                crate::embedded::recovery(&self.snapshot);
+                self.render();
+            }
             REMOTE | ENTRY => {
                 crate::embedded::action(&self.snapshot, id == ENTRY);
                 self.render();
@@ -1009,6 +1015,7 @@ impl Ui {
         };
         let (label, live) = crate::embedded::state(&self.snapshot);
         text(self.widgets[REMOTE], label);
+        text(self.widgets[RECOVERY], crate::embedded::recovery_label());
         unsafe {
             EnableWindow(self.widgets[ENTRY], i32::from(live));
         }
@@ -1154,6 +1161,7 @@ impl Ui {
             for id in [
                 REMOTE,
                 ENTRY,
+                RECOVERY,
                 TOGGLE,
                 RUN,
                 SAVE,
@@ -1366,13 +1374,13 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             MessageBoxW(
                 hwnd,
                 w!(
-                    "卸载会停止后台同步，删除本机保存的设置和登录启动项。\n安装文件将在下次重启时删除。\n\n要卸载 IPv6 DDNS 服务吗？"
+                    "卸载会停止后台同步，删除本机保存的设置、远控恢复凭据和登录启动项。\n安装文件将在下次重启时删除。\n\n要卸载 IPv6 DDNS 服务吗？"
                 ),
                 w!("卸载服务"),
                 MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
             )
         };
-        if answer == IDYES {
+        if answer == IDYES && crate::embedded::stop_before_uninstall() {
             UI.with(|state| {
                 if let Some(ui) = state.borrow_mut().as_mut() {
                     ui.work(Work::Uninstall, None);
@@ -1424,6 +1432,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                             | RUN
                             | REMOTE
                             | ENTRY
+                            | RECOVERY
                             | SAVE
                             | UNINSTALL
                             | VIEW_CERT
@@ -1435,6 +1444,14 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 return Some(1);
             }
             WM_CLOSE => ui.hide(),
+            WM_TIMER
+                if wp == 2
+                    && ui.installed
+                    && crate::embedded::monitoring()
+                    && unsafe { IsWindowVisible(hwnd) } == 0 =>
+            {
+                ui.work(Work::Poll, None)
+            }
             WM_TIMER if wp == 1 && ui.installed => ui.work(Work::Poll, None),
             WM_DPICHANGED => {
                 ui.dpi = wp as u16 as u32;
@@ -1575,7 +1592,11 @@ fn launch_inner(hidden: bool) -> Result<()> {
         }
         Err(e) => return Err(error("检查 DDNS 服务失败", e)),
     };
+    crate::embedded::initialize(hidden);
     let mut ui = Ui::new(hwnd, instance, icon, installed)?;
+    unsafe {
+        SetTimer(hwnd, 2, 3000, None);
+    }
     ui.add_tray();
     let show = !hidden || !ui.tray_added;
     UI.with(|state| *state.borrow_mut() = Some(ui));
