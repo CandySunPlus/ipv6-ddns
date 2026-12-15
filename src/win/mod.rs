@@ -1,7 +1,7 @@
 mod diagnostics;
 mod network;
 pub(crate) mod platform;
-mod service;
+pub(crate) mod service;
 #[path = "../tls_ui.rs"]
 mod tls_ui;
 mod ui;

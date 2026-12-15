@@ -1,5 +1,6 @@
 //! The desktop UI owns both unprivileged processes. No service-side launcher.
 #![cfg_attr(target_os = "linux", allow(dead_code))]
+mod connection;
 use ipv6_ddns::Snapshot;
 #[cfg(any(windows, target_os = "macos"))]
 use std::path::PathBuf;
@@ -467,18 +468,7 @@ pub fn action(s: &Snapshot, entry: bool) {
     use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult};
     let dialog = || MessageDialog::new().set_title("IPv6 DDNS · 当前桌面远控");
     if entry {
-        if SESSION.with_borrow_mut(|slot| {
-            slot.as_mut()
-                .is_some_and(|session| session.status(s) == Ok(true))
-        }) {
-            let message = SESSION.with_borrow(|slot| slot.as_ref().map(|x| format!(
-                "https://{}:8443/\n\n在另一台设备上，用已安装客户端证书的浏览器打开上方地址，单独输入本次口令。请勿分享或截图。\n{}",
-                x.domain, x.token
-            )));
-            if let Some(message) = message {
-                dialog().set_description(message).show();
-            }
-        }
+        connection::show(s);
         return;
     }
     if SESSION.with_borrow(Option::is_none)
@@ -650,7 +640,15 @@ fn pipe_session() {
     s.tls_status.issued = now - 30;
     s.tls_status.expires = now + 3600;
     assert_eq!(session.status(&s), Ok(true));
+    let dialog = connection::Address::for_session(&session).unwrap();
+    assert!(dialog.reveal(None, &s).is_none());
+    assert!(
+        dialog
+            .reveal(Some(&mut session), &s)
+            .is_some_and(|v| v == session.token)
+    );
     s.address = None;
+    assert!(dialog.reveal(Some(&mut session), &s).is_none());
     assert_eq!(session.status(&s), Ok(false));
     s.settings.as_mut().unwrap().domain = "changed.example.test".into();
     assert!(session.status(&s).is_err());
@@ -689,12 +687,27 @@ fn pipe_session() {
     assert!(!p.can_start(&s));
     assert!(Profile::decode(b"{}").is_err());
     drop(session);
-    let restored =
+    let mut restored =
         Session::start(&host, &gate, &host, p.domain, p.ca, Some(p.token.clone())).unwrap();
     assert!(restored.token == p.token);
+    // New process pair on the same domain, even with the same saved passcode.
+    s.settings.as_mut().unwrap().auto_tls = true;
+    for _ in 0..100 {
+        if restored.ready() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(restored.status(&s), Ok(true));
+    assert!(dialog.reveal(Some(&mut restored), &s).is_none());
+    let second = connection::Address::for_session(&restored).unwrap();
+    restored.host.0.kill().unwrap();
+    restored.host.0.wait().unwrap();
+    assert!(second.reveal(Some(&mut restored), &s).is_none());
     drop(restored);
-    let rotated = start("-----BEGIN CERTIFICATE-----").unwrap();
+    let mut rotated = start("-----BEGIN CERTIFICATE-----").unwrap();
     assert!(rotated.token != p.token);
+    assert!(dialog.reveal(Some(&mut rotated), &s).is_none());
     drop(rotated);
     for name in ["gate.closed", "host.closed"] {
         assert!(root.join(name).is_file())

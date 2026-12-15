@@ -1,6 +1,6 @@
 mod network;
 mod platform;
-mod service;
+pub(crate) mod service;
 mod shutdown;
 #[path = "../tls_ui.rs"]
 mod tls_ui;
