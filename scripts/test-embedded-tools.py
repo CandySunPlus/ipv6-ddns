@@ -1,3 +1,4 @@
+import plistlib
 import runpy
 from pathlib import Path
 import tempfile
@@ -8,6 +9,19 @@ def load(script):
     return runpy.run_path(str(Path(__file__).with_name(script)))
 
 class Tools(unittest.TestCase):
+    def test_codesign_entitlements_require_xml(self):
+        read = load("local-sign-macos.py")["read_entitlements"]
+        target = Path("Fixture.app")
+        expected = {"fixture": True}
+        with patch("subprocess.check_output", return_value=plistlib.dumps(expected)) as output:
+            self.assertEqual(read(target), expected)
+            output.assert_called_once_with(["codesign", "-d", "--xml", "--entitlements", "-", target])
+            output.return_value = b"[Dict]"
+            with self.assertRaises(plistlib.InvalidFileException):
+                read(target)
+            output.return_value = b""
+            self.assertEqual(read(target), {})
+
     def test_addresses(self):
         render = load("safari-bookmarks.py")["render"]
         html = render([("书房 <A>", "Mac.example.test"), ("重复", "mac.example.test")])

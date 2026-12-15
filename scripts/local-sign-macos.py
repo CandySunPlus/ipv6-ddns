@@ -33,6 +33,11 @@ def local_entitlements(bid, compat):
     return {LOCAL_LIBRARY_EXCEPTION: True} if compat and bid == GATEWAY else {}
 
 
+def read_entitlements(target):
+    raw = subprocess.check_output(["codesign", "-d", "--xml", "--entitlements", "-", target])
+    return plistlib.loads(raw) if raw else {}
+
+
 def smoke(binary):
     # No inherited keychain variables, user settings, session pipe or network.
     with tempfile.TemporaryDirectory() as d:
@@ -96,8 +101,7 @@ def main():
             if Path(prefix + "0").read_bytes() != cert:
                 raise SystemExit("Wrong signer")
         if bid:
-            raw = subprocess.check_output(["codesign", "-d", "--entitlements", "-", target])
-            if (plistlib.loads(raw) if raw else {}) != expected:
+            if read_entitlements(target) != expected:
                 raise SystemExit("Unexpected local test entitlements")
             dr = subprocess.check_output(["codesign", "-dr", "-", target], stderr=subprocess.STDOUT)
             if bid.encode() not in dr or identity.encode() not in dr.upper():
