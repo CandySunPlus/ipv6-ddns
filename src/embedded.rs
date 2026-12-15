@@ -155,7 +155,7 @@ fn valid(s: &Snapshot, domain: &str) -> bool {
 
 thread_local! {
  static SESSION: RefCell<Option<Session>>=const {RefCell::new(None)};
- static LABEL: RefCell<&'static str>=const {RefCell::new("开启远控")};
+ static LABEL: RefCell<&'static str>=const {RefCell::new("未开启")};
 }
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -195,14 +195,45 @@ pub fn monitoring() -> bool {
     RECOVERY.with_borrow(|r| matches!(r, Recovery::Waiting(_)))
         || SESSION.with_borrow(Option::is_some)
 }
-pub fn recovery_label() -> &'static str {
-    RECOVERY.with_borrow(|r| match r {
-        Recovery::Off => "登录恢复",
-        Recovery::Waiting(_) => "取消恢复",
-        Recovery::Saved => "撤销恢复",
-        Recovery::Unavailable => "检查凭据",
-    })
+pub const RECOVERY_TITLE: &str = "登录后自动开启远控";
+pub const RECOVERY_HINT: &str = "需要先登录本机；不支持远程登录或开机前控制。";
+
+pub struct Panel {
+    pub status: &'static str,
+    pub action: &'static str,
+    pub live: bool,
+    pub restore: bool,
+
+    pub recovery_hint: &'static str,
 }
+fn panel(status: &'static str, running: bool, live: bool, recovery: &Recovery) -> Panel {
+    let waiting = matches!(recovery, Recovery::Waiting(_));
+    let restore = matches!(recovery, Recovery::Saved | Recovery::Waiting(_));
+    Panel {
+        status: if live {
+            "可连接"
+        } else if running {
+            "正在启动"
+        } else if waiting {
+            "等待验证"
+        } else {
+            status
+        },
+        action: if running || waiting {
+            "停止远控"
+        } else {
+            "开启远控"
+        },
+        live,
+        restore,
+        recovery_hint: if matches!(recovery, Recovery::Unavailable) {
+            "恢复凭据不可读，请检查系统凭据存储或点此清理。"
+        } else {
+            RECOVERY_HINT
+        },
+    }
+}
+
 impl Recovery {
     fn from_storage(login: bool, result: Result<Option<Profile>, ()>) -> Self {
         match result {
@@ -246,7 +277,7 @@ fn resume(s: &Snapshot) {
     {
         SESSION.set(Some(session));
     } else {
-        LABEL.set("恢复失败")
+        LABEL.set("组件启动失败")
     }
 }
 #[cfg(any(windows, target_os = "macos"))]
@@ -269,7 +300,7 @@ pub fn recovery(s: &Snapshot) {
         RECOVERY.set(Recovery::Unavailable);
         if crate::resume_vault::remove().is_ok() {
             RECOVERY.set(Recovery::Off);
-            LABEL.set("开启远控");
+            LABEL.set("未开启");
         } else {
             dialog()
                 .set_description(
@@ -279,7 +310,7 @@ pub fn recovery(s: &Snapshot) {
         }
         return;
     }
-    if !state(s).1 {
+    if !state(s).live {
         dialog()
             .set_description("请先手动开启远控，确认连接正常后再启用登录恢复。")
             .show();
@@ -295,7 +326,7 @@ pub fn recovery(s: &Snapshot) {
         return;
     };
     if !confirm(&format!(
-        "仅在此用户登录后，为 {} 自动恢复当前桌面远控？本次口令、域名及客户端 CA 将保存在本机钥匙串或凭据管理器。每次仍验证 HTTPS、AAAA 和客户端证书。退出仅中断本次连接，永久关闭或轮换请点「撤销恢复」。",
+        "仅在此用户登录后，为 {} 自动恢复当前桌面远控？本次口令、域名及客户端 CA 将保存在本机钥匙串或凭据管理器。每次仍验证 HTTPS、AAAA 和客户端证书。退出仅中断本次连接，取消勾选可关闭并撤销口令。",
         profile.domain
     )) {
         return;
@@ -316,27 +347,57 @@ pub fn recovery(s: &Snapshot) {
     }
 }
 
-pub fn state(s: &Snapshot) -> (&'static str, bool) {
+pub fn state(s: &Snapshot) -> Panel {
     #[cfg(any(windows, target_os = "macos"))]
     resume(s);
-    SESSION.with_borrow_mut(|slot| {
+    let (running, live) = SESSION.with_borrow_mut(|slot| {
         if let Some(session) = slot {
             match session.status(s) {
-                Ok(true) => return ("停止远控", true),
-                Ok(false) => return ("停止等待", false),
+                Ok(live) => return (true, live),
                 Err(reason) => {
                     *slot = None;
                     LABEL.set(reason)
                 }
             }
         }
-        let label = RECOVERY.with_borrow(|r| match r {
-            Recovery::Waiting(_) => "等待验证",
-            Recovery::Saved if LABEL.with_borrow(|l| *l == "开启远控") => "恢复远控",
-            _ => LABEL.with_borrow(|l| *l),
-        });
-        (label, false)
-    })
+        (false, false)
+    });
+    RECOVERY.with_borrow(|r| panel(LABEL.with_borrow(|v| *v), running, live, r))
+}
+
+#[cfg(test)]
+#[test]
+fn remote_panel_states() {
+    let off = panel("未开启", false, false, &Recovery::Off);
+    assert_eq!(
+        (off.action, off.status, off.live, off.restore),
+        ("开启远控", "未开启", false, false)
+    );
+    let starting = panel("", true, false, &Recovery::Off);
+    assert_eq!(
+        (starting.status, starting.action, starting.live),
+        ("正在启动", "停止远控", false)
+    );
+    let ready = panel("", true, true, &Recovery::Saved);
+    assert!(ready.live && ready.restore);
+    assert_eq!(ready.status, "可连接");
+    let failed = panel("需授权录屏", false, false, &Recovery::Saved);
+    assert_eq!(
+        (failed.status, failed.action, failed.live),
+        ("需授权录屏", "开启远控", false)
+    );
+    let waiting = panel(
+        "",
+        false,
+        false,
+        &Recovery::Waiting(Profile {
+            ca: String::new(),
+            domain: String::new(),
+            token: String::new(),
+        }),
+    );
+    assert_eq!((waiting.action, waiting.live), ("停止远控", false));
+    assert!(waiting.restore);
 }
 
 #[cfg(target_os = "macos")]
@@ -366,9 +427,12 @@ pub fn action(s: &Snapshot, entry: bool) {
     use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult};
     let dialog = || MessageDialog::new().set_title("IPv6 DDNS · 当前桌面远控");
     if entry {
-        if state(s).1 {
+        if SESSION.with_borrow_mut(|slot| {
+            slot.as_mut()
+                .is_some_and(|session| session.status(s) == Ok(true))
+        }) {
             let message = SESSION.with_borrow(|slot| slot.as_ref().map(|x| format!(
-                "https://{}:8443/\n\n使用已安装客户端证书的浏览器，单独输入本次口令。请勿分享或截图。\n{}",
+                "https://{}:8443/\n\n在另一台设备上，用已安装客户端证书的浏览器打开上方地址，单独输入本次口令。请勿分享或截图。\n{}",
                 x.domain, x.token
             )));
             if let Some(message) = message {
@@ -388,7 +452,7 @@ pub fn action(s: &Snapshot, entry: bool) {
         recovery(s);
         return;
     }
-    LABEL.set("开启远控");
+    LABEL.set("未开启");
     if SESSION.take().is_some() {
         return;
     }
@@ -441,6 +505,7 @@ pub fn action(s: &Snapshot, entry: bool) {
     match Session::start(&host, &gate, &ddns, settings.domain.clone(), ca, None) {
         Ok(session) => SESSION.set(Some(session)),
         Err(message) => {
+            LABEL.set("组件或证书错误");
             dialog().set_description(message).show();
         }
     }

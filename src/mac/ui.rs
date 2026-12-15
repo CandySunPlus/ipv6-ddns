@@ -26,8 +26,8 @@ use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSTimer};
 use super::{Result, error, network, platform, service};
 
 const WIDTH: f64 = 486.0;
-const COMPACT_HEIGHT: f64 = 191.0;
-const SETTINGS_HEIGHT: f64 = 647.0;
+const COMPACT_HEIGHT: f64 = 238.0;
+const SETTINGS_HEIGHT: f64 = 675.0;
 
 static SHOW: AtomicBool = AtomicBool::new(false);
 
@@ -54,6 +54,10 @@ struct Widgets {
     detail: Retained<NSTextField>,
     times: Retained<NSTextField>,
     https: Retained<NSTextField>,
+    remote_title: Retained<NSTextField>,
+    remote_status: Retained<NSTextField>,
+    recovery_title: Retained<NSTextField>,
+    recovery_hint: Retained<NSTextField>,
     remote: Retained<NSButton>,
     entry: Retained<NSButton>,
     recovery: Retained<NSButton>,
@@ -257,14 +261,43 @@ fn build_widgets(mtm: MainThreadMarker, view: &NSView) -> Widgets {
         times: label(mtm, "", rect(75.0, 92.0, 377.0, 17.0), 11.0, false, &muted),
         https: label(mtm, "", rect(75.0, 112.0, 377.0, 19.0), 12.0, false, &ink),
         toggle: button(mtm, "展开设置", rect(16.0, 145.0, 108.0, 32.0)),
-        remote: button(mtm, "开启远控", rect(124.0, 145.0, 93.0, 32.0)),
-        entry: button(mtm, "入口", rect(217.0, 145.0, 52.0, 32.0)),
-        recovery: button(mtm, "登录恢复", rect(269.0, 145.0, 89.0, 32.0)),
+        remote_title: label(
+            mtm,
+            "远程控制",
+            rect(28.0, 194.0, 84.0, 23.0),
+            15.0,
+            true,
+            &ink,
+        ),
+        remote_status: label(
+            mtm,
+            "",
+            rect(112.0, 195.0, 106.0, 22.0),
+            13.0,
+            false,
+            &muted,
+        ),
+        remote: button(mtm, "开启远控", rect(346.0, 188.0, 112.0, 32.0)),
+        recovery_title: label(
+            mtm,
+            "远程控制设置",
+            rect(28.0, 239.0, 125.0, 22.0),
+            13.0,
+            true,
+            &ink,
+        ),
+        entry: button(mtm, "连接信息", rect(224.0, 188.0, 106.0, 32.0)),
+        recovery: checkbox(
+            mtm,
+            crate::embedded::RECOVERY_TITLE,
+            rect(182.0, 236.0, 270.0, 24.0),
+        ),
+        recovery_hint: label(mtm, "", rect(28.0, 266.0, 430.0, 21.0), 12.0, false, &muted),
         run: button(mtm, "立即运行", rect(358.0, 145.0, 112.0, 32.0)),
         settings_title: label(
             mtm,
             "同步设置",
-            rect(32.0, 184.0, 422.0, 24.0),
+            rect(28.0, 300.0, 422.0, 24.0),
             13.0,
             true,
             &ink,
@@ -272,7 +305,7 @@ fn build_widgets(mtm: MainThreadMarker, view: &NSView) -> Widgets {
         provider_label: label(
             mtm,
             "DNS 服务商",
-            rect(32.0, 216.0, 422.0, 18.0),
+            rect(32.0, 337.0, 145.0, 18.0),
             11.0,
             false,
             &ink,
@@ -280,7 +313,7 @@ fn build_widgets(mtm: MainThreadMarker, view: &NSView) -> Widgets {
         provider: {
             let provider = NSPopUpButton::initWithFrame_pullsDown(
                 NSPopUpButton::alloc(mtm),
-                rect(29.0, 237.0, 428.0, 28.0),
+                rect(180.0, 331.0, 276.0, 28.0),
                 false,
             );
             provider.addItemWithTitle(&NSString::from_str("Cloudflare"));
@@ -291,49 +324,49 @@ fn build_widgets(mtm: MainThreadMarker, view: &NSView) -> Widgets {
         access_key_label: label(
             mtm,
             "AccessKey ID",
-            rect(32.0, 330.0, 422.0, 18.0),
+            rect(32.0, 408.0, 145.0, 18.0),
             11.0,
             false,
             &ink,
         ),
         access_key: field(
             mtm,
-            rect(32.0, 351.0, 422.0, 24.0),
+            rect(183.0, 405.0, 271.0, 24.0),
             "输入阿里云 AccessKey ID",
         ),
         secret_label: label(
             mtm,
             "AccessKey Secret",
-            rect(32.0, 387.0, 422.0, 18.0),
+            rect(32.0, 454.0, 145.0, 18.0),
             11.0,
             false,
             &ink,
         ),
         secret: secure_field(
             mtm,
-            rect(32.0, 408.0, 422.0, 24.0),
+            rect(183.0, 451.0, 271.0, 24.0),
             "输入阿里云 AccessKey Secret",
         ),
         domain_label: label(
             mtm,
             "域名",
-            rect(32.0, 273.0, 422.0, 18.0),
+            rect(32.0, 372.0, 145.0, 18.0),
             11.0,
             false,
             &ink,
         ),
-        host: field(mtm, rect(32.0, 294.0, 422.0, 24.0), "home.example.com"),
+        host: field(mtm, rect(183.0, 369.0, 271.0, 24.0), "home.example.com"),
         token_label: label(
             mtm,
             "Cloudflare API Token",
-            rect(32.0, 330.0, 422.0, 18.0),
+            rect(32.0, 408.0, 145.0, 18.0),
             11.0,
             false,
             &ink,
         ),
         token: secure_field(
             mtm,
-            rect(32.0, 351.0, 422.0, 24.0),
+            rect(183.0, 405.0, 271.0, 24.0),
             "输入 Cloudflare API Token",
         ),
         filter: checkbox(mtm, "按 IPv6 后缀筛选", rect(32.0, 392.0, 203.0, 25.0)),
@@ -388,6 +421,10 @@ fn build_widgets(mtm: MainThreadMarker, view: &NSView) -> Widgets {
         &widgets.times,
         &widgets.https,
         &widgets.toggle,
+        &widgets.remote_title,
+        &widgets.remote_status,
+        &widgets.recovery_title,
+        &widgets.recovery_hint,
         &widgets.remote,
         &widgets.entry,
         &widgets.recovery,
@@ -1093,11 +1130,12 @@ impl Controller {
             } else {
                 "输入阿里云 AccessKey Secret"
             })));
-        let offset = if provider == Provider::Aliyun {
-            46.0
-        } else {
-            0.0
-        };
+        let offset = 48.0
+            + if provider == Provider::Aliyun {
+                46.0
+            } else {
+                0.0
+            };
         widgets
             .filter
             .setFrame(rect(32.0, 392.0 + offset, 203.0, 25.0));
@@ -1107,42 +1145,42 @@ impl Controller {
         widgets.suffix_label.setFrame(rect(
             244.0,
             suffix_frame.origin.y + (suffix_frame.size.height - label_height) / 2.0,
-            70.0,
+            66.0,
             label_height,
         ));
         widgets
             .hint
-            .setFrame(rect(32.0, 428.0 + offset, 422.0, 21.0));
+            .setFrame(rect(32.0, 418.0 + offset, 422.0, 21.0));
         widgets
             .auto_tls
-            .setFrame(rect(32.0, 454.0 + offset, 422.0, 24.0));
+            .setFrame(rect(32.0, 444.0 + offset, 422.0, 24.0));
         widgets
             .tls_hint
-            .setFrame(rect(32.0, 480.0 + offset, 422.0, 20.0));
+            .setFrame(rect(32.0, 470.0 + offset, 422.0, 20.0));
         widgets
             .tls_status
-            .setFrame(rect(32.0, 502.0 + offset, 422.0, 20.0));
+            .setFrame(rect(32.0, 492.0 + offset, 422.0, 20.0));
         widgets
             .tls_dates
-            .setFrame(rect(32.0, 524.0 + offset, 422.0, 20.0));
+            .setFrame(rect(32.0, 514.0 + offset, 422.0, 20.0));
         widgets
             .view_cert
-            .setFrame(rect(32.0, 550.0 + offset, 144.0, 32.0));
+            .setFrame(rect(32.0, 540.0 + offset, 144.0, 32.0));
         widgets
             .save_chain
-            .setFrame(rect(186.0, 550.0 + offset, 142.0, 32.0));
+            .setFrame(rect(186.0, 540.0 + offset, 142.0, 32.0));
         widgets
             .save_key
-            .setFrame(rect(338.0, 550.0 + offset, 116.0, 32.0));
+            .setFrame(rect(338.0, 540.0 + offset, 116.0, 32.0));
         widgets
             .automatic
-            .setFrame(rect(32.0, 596.0 + offset, 174.0, 32.0));
+            .setFrame(rect(32.0, 576.0 + offset, 174.0, 32.0));
         widgets
             .uninstall
-            .setFrame(rect(231.0, 596.0 + offset, 102.0, 32.0));
+            .setFrame(rect(231.0, 576.0 + offset, 102.0, 32.0));
         widgets
             .save
-            .setFrame(rect(355.0, 596.0 + offset, 99.0, 32.0));
+            .setFrame(rect(355.0, 576.0 + offset, 99.0, 32.0));
         title(
             &widgets.run,
             if !installed {
@@ -1191,10 +1229,21 @@ impl Controller {
         widgets.filter.setEnabled(editable);
         widgets.suffix.setEnabled(editable && filter);
         widgets.auto_tls.setEnabled(editable);
-        let (label, live) = crate::embedded::state(&self.ui().snapshot);
-        title(&widgets.remote, label);
-        title(&widgets.recovery, crate::embedded::recovery_label());
-        widgets.entry.setEnabled(live);
+        let snapshot = self.ui().snapshot.clone();
+        let panel = crate::embedded::state(&snapshot);
+        text(&widgets.remote_status, panel.status);
+        title(&widgets.remote, panel.action);
+
+        text(&widgets.recovery_hint, panel.recovery_hint);
+        widgets.entry.setHidden(!panel.live);
+        widgets.recovery_title.setHidden(!expanded);
+        widgets.recovery.setHidden(!expanded);
+        widgets.recovery_hint.setHidden(!expanded);
+        widgets.recovery.setState(if panel.restore {
+            NSControlStateValueOn
+        } else {
+            NSControlStateValueOff
+        });
         widgets.run.setEnabled(ready && (!installed || initialized));
         widgets.save.setEnabled(installed && initialized && ready);
         widgets.uninstall.setEnabled(installed && active);

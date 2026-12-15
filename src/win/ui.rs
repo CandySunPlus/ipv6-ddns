@@ -48,7 +48,7 @@ const SUCCESS: u32 = rgb(15, 114, 59);
 const ERROR: u32 = rgb(171, 42, 50);
 const WIDTH: i32 = 486;
 const HTTPS_ROW: i32 = 22;
-const COMPACT_HEIGHT: i32 = 171 + HTTPS_ROW;
+const COMPACT_HEIGHT: i32 = 250;
 
 const STATE: usize = 0;
 const BADGE: usize = 1;
@@ -60,7 +60,11 @@ const RUN: usize = 6;
 const REMOTE: usize = 7;
 const ENTRY: usize = 8;
 const RECOVERY: usize = 9;
-const SETTINGS: usize = 10;
+const REMOTE_TITLE: usize = 10;
+const REMOTE_STATUS: usize = 11;
+const RECOVERY_TITLE: usize = 12;
+const RECOVERY_HINT: usize = 13;
+const SETTINGS: usize = 14;
 const PROVIDER_LABEL: usize = SETTINGS + 1;
 const PROVIDER: usize = PROVIDER_LABEL + 1;
 const HOST_LABEL: usize = PROVIDER + 1;
@@ -108,54 +112,63 @@ const WIDGETS: &[(usize, Kind, &str, [i32; 4])] = &[
     (HTTPS, Label, "", [75, 112, 377, 20]),
     (TOGGLE, Button, "展开设置", [16, 125, 108, 32]),
     (RUN, Primary, "立即运行", [358, 125, 112, 32]),
-    (REMOTE, Button, "开启远控", [128, 125, 94, 32]),
-    (ENTRY, Button, "入口", [226, 125, 46, 32]),
-    (RECOVERY, Button, "登录恢复", [276, 125, 78, 32]),
-    (SETTINGS, Label, "同步设置", [32, 184, 422, 24]),
-    (PROVIDER_LABEL, Label, "DNS 服务商", [32, 220, 146, 20]),
-    (PROVIDER, Combo, "", [183, 214, 271, 180]),
-    (HOST_LABEL, Label, "域名", [32, 264, 146, 20]),
-    (HOST, Edit, "", [183, 258, 271, 32]),
+    (REMOTE, Button, "开启远控", [342, 196, 112, 32]),
+    (ENTRY, Button, "连接信息", [226, 196, 104, 32]),
+    (
+        RECOVERY,
+        Check,
+        crate::embedded::RECOVERY_TITLE,
+        [193, 257, 262, 24],
+    ),
+    (REMOTE_TITLE, Label, "远程控制", [32, 201, 78, 24]),
+    (REMOTE_STATUS, Label, "", [110, 202, 110, 22]),
+    (RECOVERY_TITLE, Label, "远程控制设置", [32, 257, 148, 24]),
+    (RECOVERY_HINT, Label, "", [32, 285, 422, 22]),
+    (SETTINGS, Label, "同步设置", [32, 322, 422, 24]),
+    (PROVIDER_LABEL, Label, "DNS 服务商", [32, 354, 146, 20]),
+    (PROVIDER, Combo, "", [183, 348, 271, 180]),
+    (HOST_LABEL, Label, "域名", [32, 392, 146, 20]),
+    (HOST, Edit, "", [183, 386, 271, 32]),
     (
         TOKEN_LABEL,
         Label,
         "Cloudflare API Token",
-        [32, 308, 146, 20],
+        [32, 430, 146, 20],
     ),
-    (TOKEN, Secret, "", [183, 302, 271, 32]),
-    (ACCESS_ID_LABEL, Label, "AccessKey ID", [32, 308, 146, 20]),
-    (ACCESS_ID, Edit, "", [183, 302, 271, 32]),
+    (TOKEN, Secret, "", [183, 424, 271, 32]),
+    (ACCESS_ID_LABEL, Label, "AccessKey ID", [32, 430, 146, 20]),
+    (ACCESS_ID, Edit, "", [183, 424, 271, 32]),
     (
         ACCESS_SECRET_LABEL,
         Label,
         "AccessKey Secret",
-        [32, 352, 146, 20],
+        [32, 474, 146, 20],
     ),
-    (ACCESS_SECRET, Secret, "", [183, 346, 271, 32]),
-    (FILTER, Check, "按 IPv6 后缀筛选", [32, 348, 180, 25]),
-    (SUFFIX_LABEL, Label, "IPv6 后缀", [223, 350, 78, 19]),
-    (SUFFIX, Edit, "", [306, 344, 148, 31]),
-    (HINT, Label, "默认使用稳定的公网 IPv6。", [32, 387, 422, 21]),
+    (ACCESS_SECRET, Secret, "", [183, 468, 271, 32]),
+    (FILTER, Check, "按 IPv6 后缀筛选", [32, 464, 180, 25]),
+    (SUFFIX_LABEL, Label, "IPv6 后缀", [223, 466, 78, 19]),
+    (SUFFIX, Edit, "", [306, 460, 148, 31]),
+    (HINT, Label, "默认使用稳定的公网 IPv6。", [32, 496, 422, 21]),
     (
         AUTO_TLS,
         Check,
         "自动签发和续签 HTTPS（同意 Let's Encrypt 条款）",
-        [32, 412, 422, 24],
+        [32, 521, 422, 24],
     ),
     (
         TLS_HINT,
         Label,
         "创建并清理 _acme-challenge TXT，证书域名公开可查",
-        [32, 438, 422, 20],
+        [32, 547, 422, 20],
     ),
-    (TLS_STATUS, Label, "", [32, 460, 422, 20]),
-    (TLS_DATES, Label, "", [32, 482, 422, 20]),
-    (VIEW_CERT, Button, "查看 / 导出证书…", [32, 508, 144, 32]),
-    (SAVE_CHAIN, Button, "导出完整链…", [186, 508, 142, 32]),
-    (SAVE_KEY, Button, "导出私钥…", [338, 508, 116, 32]),
-    (AUTO, Check, "开机自动更新", [32, 550, 174, 32]),
-    (UNINSTALL, Button, "卸载服务…", [231, 550, 102, 32]),
-    (SAVE, Button, "保存设置", [355, 550, 99, 32]),
+    (TLS_STATUS, Label, "", [32, 569, 422, 20]),
+    (TLS_DATES, Label, "", [32, 591, 422, 20]),
+    (VIEW_CERT, Button, "查看 / 导出证书…", [32, 615, 144, 32]),
+    (SAVE_CHAIN, Button, "导出完整链…", [186, 615, 142, 32]),
+    (SAVE_KEY, Button, "导出私钥…", [338, 615, 116, 32]),
+    (AUTO, Check, "开机自动更新", [32, 651, 174, 32]),
+    (UNINSTALL, Button, "卸载服务…", [231, 651, 102, 32]),
+    (SAVE, Button, "保存设置", [355, 651, 99, 32]),
 ];
 
 #[derive(Clone, Copy)]
@@ -236,7 +249,7 @@ fn scale(pixels: i32, dpi: u32) -> i32 {
 }
 
 fn settings_height(provider: Provider) -> i32 {
-    601 + HTTPS_ROW + if provider == Provider::Aliyun { 44 } else { 0 }
+    675 + HTTPS_ROW + if provider == Provider::Aliyun { 44 } else { 0 }
 }
 
 fn window_size(dpi: u32, expanded: bool, provider: Provider) -> (i32, i32) {
@@ -457,7 +470,15 @@ impl Ui {
                     ex_style,
                     class,
                     wide(title).as_ptr(),
-                    WS_CHILD | if id < SETTINGS { WS_VISIBLE } else { 0 } | style,
+                    WS_CHILD
+                        | if id < SETTINGS
+                            && !matches!(id, ENTRY | RECOVERY | RECOVERY_TITLE | RECOVERY_HINT)
+                        {
+                            WS_VISIBLE
+                        } else {
+                            0
+                        }
+                        | style,
                     0,
                     0,
                     0,
@@ -513,7 +534,7 @@ impl Ui {
             font("Consolas", 15, false, dpi),
         ];
         for &(id, _, _, [x, mut y, width, height]) in WIDGETS {
-            if id >= TOGGLE {
+            if matches!(id, TOGGLE | RUN) {
                 y += HTTPS_ROW;
             }
             if self.provider == Provider::Aliyun && id >= FILTER {
@@ -521,8 +542,8 @@ impl Ui {
             }
             let font_id = match id {
                 STATE => 1,
-                SETTINGS => 2,
-                TIMES | HTTPS | HINT | TLS_HINT | TLS_STATUS | TLS_DATES => 3,
+                SETTINGS | REMOTE_TITLE | RECOVERY_TITLE => 2,
+                RECOVERY_HINT | TIMES | HTTPS | HINT | TLS_HINT | TLS_STATUS | TLS_DATES => 3,
                 BADGE => 4,
                 SUFFIX => 5,
                 _ => 0,
@@ -1013,11 +1034,26 @@ impl Ui {
             (None, Some(next)) => format!("下次检查  {}", local_time(next)),
             (None, None) => String::new(),
         };
-        let (label, live) = crate::embedded::state(&self.snapshot);
-        text(self.widgets[REMOTE], label);
-        text(self.widgets[RECOVERY], crate::embedded::recovery_label());
+        let panel = crate::embedded::state(&self.snapshot);
+        text(self.widgets[REMOTE_STATUS], panel.status);
+        text(self.widgets[REMOTE], panel.action);
+
+        text(self.widgets[RECOVERY_HINT], panel.recovery_hint);
         unsafe {
-            EnableWindow(self.widgets[ENTRY], i32::from(live));
+            SendMessageW(
+                self.widgets[RECOVERY],
+                BM_SETCHECK,
+                usize::from(panel.restore),
+                0,
+            );
+            for id in [ENTRY, RECOVERY, RECOVERY_TITLE, RECOVERY_HINT] {
+                let visible = if id == ENTRY {
+                    panel.live
+                } else {
+                    self.expanded
+                };
+                ShowWindow(self.widgets[id], if visible { SW_SHOWNA } else { SW_HIDE });
+            }
         }
         text(self.widgets[TIMES], &times);
         text(
@@ -1196,6 +1232,13 @@ impl Ui {
             CARD,
             LINE,
         );
+        rounded(
+            dc,
+            bounds(16, 186, 470, 236),
+            scale(9, self.dpi),
+            CARD,
+            LINE,
+        );
         let color = self.state().2;
         let mark = bounds(40, 41, 56, 57);
         rounded(
@@ -1210,7 +1253,7 @@ impl Ui {
         if self.expanded {
             rounded(
                 dc,
-                bounds(16, 170 + HTTPS_ROW, 470, settings_height(self.provider) - 9),
+                bounds(16, 246, 470, settings_height(self.provider) - 9),
                 scale(9, self.dpi),
                 CARD,
                 LINE,
@@ -1225,8 +1268,11 @@ impl Ui {
         let id = item.CtlID as usize - ID;
         let disabled = item.itemState & ODS_DISABLED != 0;
         let pressed = item.itemState & ODS_SELECTED != 0;
-        let primary = id == RUN && !disabled;
-        let background = if matches!(id, SAVE | UNINSTALL | VIEW_CERT | SAVE_CHAIN | SAVE_KEY) {
+        let primary = matches!(id, RUN | REMOTE) && !disabled;
+        let background = if matches!(
+            id,
+            REMOTE | ENTRY | SAVE | UNINSTALL | VIEW_CERT | SAVE_CHAIN | SAVE_KEY
+        ) {
             CARD
         } else {
             PAPER
@@ -1393,7 +1439,8 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
     if matches!(msg, WM_CTLCOLORSTATIC | WM_CTLCOLORBTN) {
         let id = (unsafe { GetDlgCtrlID(lp as HWND) } as usize).saturating_sub(ID);
         let color = match id {
-            BADGE | DETAIL | TIMES | HINT | TLS_HINT | TLS_STATUS | TLS_DATES => MUTED,
+            RECOVERY_HINT | REMOTE_STATUS | BADGE | DETAIL | TIMES | HINT | TLS_HINT
+            | TLS_STATUS | TLS_DATES => MUTED,
             SUFFIX_LABEL
                 if unsafe { IsWindowEnabled(GetDlgItem(hwnd, (SUFFIX + ID) as i32)) } == 0 =>
             {
@@ -1432,7 +1479,6 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                             | RUN
                             | REMOTE
                             | ENTRY
-                            | RECOVERY
                             | SAVE
                             | UNINSTALL
                             | VIEW_CERT
