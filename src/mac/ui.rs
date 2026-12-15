@@ -27,7 +27,7 @@ use super::{Result, error, network, platform, service};
 
 const WIDTH: f64 = 486.0;
 const COMPACT_HEIGHT: f64 = 171.0;
-const SETTINGS_HEIGHT: f64 = 697.0;
+const SETTINGS_HEIGHT: f64 = 647.0;
 
 static SHOW: AtomicBool = AtomicBool::new(false);
 
@@ -77,8 +77,6 @@ struct Widgets {
     view_cert: Retained<NSButton>,
     save_chain: Retained<NSButton>,
     save_key: Retained<NSButton>,
-    prefer_source: Retained<NSButton>,
-    source_hint: Retained<NSTextField>,
     automatic: Retained<NSButton>,
     uninstall: Retained<NSButton>,
     save: Retained<NSButton>,
@@ -181,7 +179,7 @@ fn checkbox(mtm: MainThreadMarker, title: &str, frame: NSRect) -> Retained<NSBut
 }
 
 fn hide_settings(widgets: &Widgets, expanded: bool, installed: bool) {
-    let views: [&NSView; 26] = [
+    let views: [&NSView; 24] = [
         &widgets.settings_title,
         &widgets.provider_label,
         &widgets.provider,
@@ -204,8 +202,6 @@ fn hide_settings(widgets: &Widgets, expanded: bool, installed: bool) {
         &widgets.view_cert,
         &widgets.save_chain,
         &widgets.save_key,
-        &widgets.prefer_source,
-        &widgets.source_hint,
         &widgets.automatic,
         &widgets.save,
     ];
@@ -353,30 +349,24 @@ fn build_widgets(mtm: MainThreadMarker, view: &NSView) -> Widgets {
         auto_tls: checkbox(
             mtm,
             "自动签发和续签 HTTPS（同意 Let's Encrypt 条款）",
-            rect(32.0, 504.0, 422.0, 24.0),
+            rect(32.0, 454.0, 422.0, 24.0),
         ),
         tls_hint: label(
             mtm,
             "创建并清理 _acme-challenge TXT，证书域名公开可查",
-            rect(32.0, 530.0, 422.0, 20.0),
+            rect(32.0, 480.0, 422.0, 20.0),
             11.0,
             false,
             &muted,
         ),
-        tls_status: label(mtm, "", rect(32.0, 552.0, 422.0, 20.0), 11.0, false, &muted),
-        tls_dates: label(mtm, "", rect(32.0, 574.0, 422.0, 20.0), 11.0, false, &muted),
-        view_cert: button(mtm, "查看 / 导出证书…", rect(32.0, 600.0, 144.0, 32.0)),
-        save_chain: button(mtm, "导出完整链…", rect(186.0, 600.0, 142.0, 32.0)),
-        save_key: button(mtm, "导出私钥…", rect(338.0, 600.0, 116.0, 32.0)),
-        prefer_source: checkbox(
-            mtm,
-            "优先使用 DDNS IPv6 作为源地址",
-            rect(32.0, 451.0, 422.0, 25.0),
-        ),
-        source_hint: label(mtm, "", rect(32.0, 480.0, 422.0, 21.0), 11.0, false, &muted),
-        automatic: checkbox(mtm, "开机自动更新", rect(32.0, 646.0, 174.0, 32.0)),
-        uninstall: button(mtm, "卸载服务…", rect(231.0, 646.0, 102.0, 32.0)),
-        save: button(mtm, "保存设置", rect(355.0, 646.0, 99.0, 32.0)),
+        tls_status: label(mtm, "", rect(32.0, 502.0, 422.0, 20.0), 11.0, false, &muted),
+        tls_dates: label(mtm, "", rect(32.0, 524.0, 422.0, 20.0), 11.0, false, &muted),
+        view_cert: button(mtm, "查看 / 导出证书…", rect(32.0, 550.0, 144.0, 32.0)),
+        save_chain: button(mtm, "导出完整链…", rect(186.0, 550.0, 142.0, 32.0)),
+        save_key: button(mtm, "导出私钥…", rect(338.0, 550.0, 116.0, 32.0)),
+        automatic: checkbox(mtm, "开机自动更新", rect(32.0, 596.0, 174.0, 32.0)),
+        uninstall: button(mtm, "卸载服务…", rect(231.0, 596.0, 102.0, 32.0)),
+        save: button(mtm, "保存设置", rect(355.0, 596.0, 99.0, 32.0)),
     };
     if let Some(cell) = widgets.detail.cell() {
         cell.setWraps(true);
@@ -412,8 +402,6 @@ fn build_widgets(mtm: MainThreadMarker, view: &NSView) -> Widgets {
         &widgets.view_cert,
         &widgets.save_chain,
         &widgets.save_key,
-        &widgets.prefer_source,
-        &widgets.source_hint,
         &widgets.automatic,
         &widgets.uninstall,
         &widgets.save,
@@ -773,7 +761,6 @@ impl Controller {
                 provider,
                 address,
                 auto_tls: widgets.auto_tls.state() == NSControlStateValueOn,
-                prefer_ddns_source: widgets.prefer_source.state() == NSControlStateValueOn,
             },
             credentials,
             run: false,
@@ -897,13 +884,6 @@ impl Controller {
                 } else {
                     NSControlStateValueOff
                 });
-                widgets
-                    .prefer_source
-                    .setState(if settings.prefer_ddns_source {
-                        NSControlStateValueOn
-                    } else {
-                        NSControlStateValueOff
-                    });
             }
         }
         if let Some(error) = reply.error.clone() {
@@ -1105,41 +1085,35 @@ impl Controller {
             .hint
             .setFrame(rect(32.0, 428.0 + offset, 422.0, 21.0));
         widgets
-            .prefer_source
-            .setFrame(rect(32.0, 451.0 + offset, 422.0, 25.0));
-        widgets
             .auto_tls
-            .setFrame(rect(32.0, 504.0 + offset, 422.0, 24.0));
+            .setFrame(rect(32.0, 454.0 + offset, 422.0, 24.0));
         widgets
             .tls_hint
-            .setFrame(rect(32.0, 530.0 + offset, 422.0, 20.0));
+            .setFrame(rect(32.0, 480.0 + offset, 422.0, 20.0));
         widgets
             .tls_status
-            .setFrame(rect(32.0, 552.0 + offset, 422.0, 20.0));
+            .setFrame(rect(32.0, 502.0 + offset, 422.0, 20.0));
         widgets
             .tls_dates
-            .setFrame(rect(32.0, 574.0 + offset, 422.0, 20.0));
+            .setFrame(rect(32.0, 524.0 + offset, 422.0, 20.0));
         widgets
             .view_cert
-            .setFrame(rect(32.0, 600.0 + offset, 144.0, 32.0));
+            .setFrame(rect(32.0, 550.0 + offset, 144.0, 32.0));
         widgets
             .save_chain
-            .setFrame(rect(186.0, 600.0 + offset, 142.0, 32.0));
+            .setFrame(rect(186.0, 550.0 + offset, 142.0, 32.0));
         widgets
             .save_key
-            .setFrame(rect(338.0, 600.0 + offset, 116.0, 32.0));
-        widgets
-            .source_hint
-            .setFrame(rect(32.0, 480.0 + offset, 422.0, 21.0));
+            .setFrame(rect(338.0, 550.0 + offset, 116.0, 32.0));
         widgets
             .automatic
-            .setFrame(rect(32.0, 646.0 + offset, 174.0, 32.0));
+            .setFrame(rect(32.0, 596.0 + offset, 174.0, 32.0));
         widgets
             .uninstall
-            .setFrame(rect(231.0, 646.0 + offset, 102.0, 32.0));
+            .setFrame(rect(231.0, 596.0 + offset, 102.0, 32.0));
         widgets
             .save
-            .setFrame(rect(355.0, 646.0 + offset, 99.0, 32.0));
+            .setFrame(rect(355.0, 596.0 + offset, 99.0, 32.0));
         title(
             &widgets.run,
             if !installed {
@@ -1169,20 +1143,6 @@ impl Controller {
         let ui = self.ui();
         text(&widgets.tls_status, &ui.snapshot.tls_status.message);
         text(&widgets.tls_dates, &ui.snapshot.tls_status.dates());
-        let failure = &ui.snapshot.source_preference_error;
-        text(
-            &widgets.source_hint,
-            failure
-                .as_deref()
-                .unwrap_or("影响本机各应用的新 IPv6 连接，首次同步成功后生效。"),
-        );
-        widgets
-            .source_hint
-            .setTextColor(Some(&tone_color(if failure.is_some() {
-                Tone::Error
-            } else {
-                Tone::Muted
-            })));
         drop(ui);
         let ready = active && phase != Phase::Running;
         let editable = active && (!installed || initialized);
@@ -1194,7 +1154,6 @@ impl Controller {
         widgets.filter.setEnabled(editable);
         widgets.suffix.setEnabled(editable && filter);
         widgets.auto_tls.setEnabled(editable);
-        widgets.prefer_source.setEnabled(editable);
         widgets.run.setEnabled(ready && (!installed || initialized));
         widgets.save.setEnabled(installed && initialized && ready);
         widgets.uninstall.setEnabled(installed && active);

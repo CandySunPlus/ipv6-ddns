@@ -70,8 +70,7 @@ const FILTER: usize = ACCESS_SECRET + 1;
 const SUFFIX_LABEL: usize = FILTER + 1;
 const SUFFIX: usize = SUFFIX_LABEL + 1;
 const HINT: usize = SUFFIX + 1;
-const PREFER_SOURCE: usize = HINT + 1;
-const AUTO_TLS: usize = PREFER_SOURCE + 1;
+const AUTO_TLS: usize = HINT + 1;
 const TLS_HINT: usize = AUTO_TLS + 1;
 const TLS_STATUS: usize = TLS_HINT + 1;
 const TLS_DATES: usize = TLS_STATUS + 1;
@@ -129,31 +128,25 @@ const WIDGETS: &[(usize, Kind, &str, [i32; 4])] = &[
     (SUFFIX, Edit, "", [306, 344, 148, 31]),
     (HINT, Label, "默认使用稳定的公网 IPv6。", [32, 387, 422, 21]),
     (
-        PREFER_SOURCE,
-        Check,
-        "优先使用 DDNS IPv6 作为源地址",
-        [32, 412, 422, 25],
-    ),
-    (
         AUTO_TLS,
         Check,
         "自动签发和续签 HTTPS（同意 Let's Encrypt 条款）",
-        [32, 438, 422, 24],
+        [32, 412, 422, 24],
     ),
     (
         TLS_HINT,
         Label,
         "创建并清理 _acme-challenge TXT，证书域名公开可查",
-        [32, 464, 422, 20],
+        [32, 438, 422, 20],
     ),
-    (TLS_STATUS, Label, "", [32, 486, 422, 20]),
-    (TLS_DATES, Label, "", [32, 508, 422, 20]),
-    (VIEW_CERT, Button, "查看 / 导出证书…", [32, 534, 144, 32]),
-    (SAVE_CHAIN, Button, "导出完整链…", [186, 534, 142, 32]),
-    (SAVE_KEY, Button, "导出私钥…", [338, 534, 116, 32]),
-    (AUTO, Check, "开机自动更新", [32, 576, 174, 32]),
-    (UNINSTALL, Button, "卸载服务…", [231, 576, 102, 32]),
-    (SAVE, Button, "保存设置", [355, 576, 99, 32]),
+    (TLS_STATUS, Label, "", [32, 460, 422, 20]),
+    (TLS_DATES, Label, "", [32, 482, 422, 20]),
+    (VIEW_CERT, Button, "查看 / 导出证书…", [32, 508, 144, 32]),
+    (SAVE_CHAIN, Button, "导出完整链…", [186, 508, 142, 32]),
+    (SAVE_KEY, Button, "导出私钥…", [338, 508, 116, 32]),
+    (AUTO, Check, "开机自动更新", [32, 550, 174, 32]),
+    (UNINSTALL, Button, "卸载服务…", [231, 550, 102, 32]),
+    (SAVE, Button, "保存设置", [355, 550, 99, 32]),
 ];
 
 #[derive(Clone, Copy)]
@@ -195,7 +188,6 @@ struct Ui {
     expanded: bool,
     filter: bool,
     auto_tls: bool,
-    prefer_source: bool,
     provider: Provider,
     draft_changed: bool,
     pending: Option<Work>,
@@ -235,7 +227,7 @@ fn scale(pixels: i32, dpi: u32) -> i32 {
 }
 
 fn settings_height(provider: Provider) -> i32 {
-    627 + if provider == Provider::Aliyun { 44 } else { 0 }
+    601 + if provider == Provider::Aliyun { 44 } else { 0 }
 }
 
 fn window_size(dpi: u32, expanded: bool, provider: Provider) -> (i32, i32) {
@@ -415,7 +407,6 @@ impl Ui {
             expanded: false,
             filter: false,
             auto_tls: false,
-            prefer_source: false,
             provider: Provider::default(),
             draft_changed: false,
             pending: None,
@@ -725,11 +716,6 @@ impl Ui {
             VIEW_CERT => super::tls_ui::show("server.crt"),
             SAVE_CHAIN => super::tls_ui::show("fullchain.pem"),
             SAVE_KEY => super::tls_ui::show("privkey.pem"),
-            PREFER_SOURCE => {
-                self.prefer_source = !self.prefer_source;
-                self.draft_changed = true;
-                self.render();
-            }
             RUN if !self.installed => self.work(Work::Install, None),
             RUN => {
                 if self.snapshot.settings.is_some() {
@@ -775,7 +761,6 @@ impl Ui {
                         provider: self.provider,
                         address,
                         auto_tls: self.auto_tls,
-                        prefer_ddns_source: self.prefer_source,
                     },
                     credentials,
                     run: false,
@@ -910,7 +895,6 @@ impl Ui {
                 if let Some(settings) = &reply.snapshot.settings {
                     self.provider = settings.provider;
                     self.auto_tls = settings.auto_tls;
-                    self.prefer_source = settings.prefer_ddns_source;
                     unsafe {
                         SendMessageW(
                             self.widgets[PROVIDER],
@@ -971,11 +955,6 @@ impl Ui {
         }
         if !self.initialized {
             return ("正在连接服务", "正在读取本机的 DDNS 状态。", ACCENT);
-        }
-        if self.snapshot.phase != Phase::Failed
-            && let Some(message) = &self.snapshot.source_preference_error
-        {
-            return ("源地址优先设置失败", message, ERROR);
         }
         if let Some((false, message)) = &self.notice {
             return ("已保存", message, SUCCESS);
@@ -1102,7 +1081,6 @@ impl Ui {
                 ACCESS_SECRET,
                 FILTER,
                 AUTO_TLS,
-                PREFER_SOURCE,
             ] {
                 EnableWindow(self.widgets[id], i32::from(active));
             }
@@ -1144,16 +1122,6 @@ impl Ui {
                 self.widgets[AUTO_TLS],
                 BM_SETCHECK,
                 usize::from(self.auto_tls),
-                0,
-            );
-            SendMessageW(
-                self.widgets[PREFER_SOURCE],
-                BM_SETCHECK,
-                if self.prefer_source {
-                    BST_CHECKED
-                } else {
-                    BST_UNCHECKED
-                } as usize,
                 0,
             );
             for id in [

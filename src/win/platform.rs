@@ -385,7 +385,6 @@ pub fn install(owner: &str) -> Result<()> {
             executable_path: path.clone(),
             launch_arguments: vec!["--service".into()],
             dependencies: vec![],
-            // Windows requires administrative privileges to change IPv6 lifetimes.
             account_name: None, // LocalSystem
             account_password: None,
         };
@@ -559,13 +558,19 @@ fn stop_service(service: &Service) -> Result<()> {
         service.stop().map_err(|e| error("停止服务失败", e))?;
     }
     let end = Instant::now() + Duration::from_secs(8);
-    while query()?.current_state != ServiceState::Stopped {
+    loop {
+        let status = query()?;
+        if status.current_state == ServiceState::Stopped {
+            if status.exit_code != windows_service::service::ServiceExitCode::NO_ERROR {
+                return Err("服务退出时报告错误，已暂停卸载。请核对旧版退出状态。".into());
+            }
+            return Ok(());
+        }
         if Instant::now() >= end {
             return Err("等待 Windows 服务停止超时。".into());
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Ok(())
 }
 
 pub fn uninstall() -> Result<()> {

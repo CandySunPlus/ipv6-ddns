@@ -157,9 +157,6 @@ pub struct Settings {
     pub provider: Provider,
     #[serde(default)]
     pub address: AddressPolicy,
-    #[cfg(any(windows, target_os = "macos"))]
-    #[serde(default)]
-    pub prefer_ddns_source: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -185,9 +182,6 @@ pub struct Snapshot {
     #[serde(default)]
     pub remote_publication: Option<remote::Publication>,
     pub next_run: Option<u64>,
-    #[cfg(any(windows, target_os = "macos"))]
-    #[serde(default)]
-    pub source_preference_error: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

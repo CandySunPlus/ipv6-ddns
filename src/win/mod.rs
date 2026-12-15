@@ -2,7 +2,6 @@ mod diagnostics;
 mod network;
 mod platform;
 mod service;
-mod source_preference;
 #[path = "../tls_ui.rs"]
 mod tls_ui;
 mod ui;
