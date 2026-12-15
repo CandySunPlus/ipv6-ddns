@@ -39,8 +39,14 @@ for app in "$@"; do
     plist="$app/Contents/Info.plist"
     [[ $(plutil -extract CFBundleIdentifier raw "$plist") = "$id" ]]
     [[ $(plutil -extract CFBundleExecutable raw "$plist") = "$exe" ]]
-    # Both current bundles are single-executable. Reject unreviewed nested code.
+    embedded=0
+    if [[ "$id" == com.ipv6ddns.app && ${DDNS_EMBEDDED:-0} == 1 ]]; then
+        python3 -I scripts/sign-helpers.py "$app" "$identity" "$kc"
+        embedded=1
+    fi
+    # Nested code is allowed only in the two verified helpers.
     while IFS= read -r -d '' file; do
+        if [[ $embedded == 1 && "$file" == "$app/Contents/Helpers/"* ]]; then continue; fi
         if file -b "$file" | grep -q Mach-O; then
             [[ "$file" = "$app/Contents/MacOS/$exe" ]] || exit 1
         fi

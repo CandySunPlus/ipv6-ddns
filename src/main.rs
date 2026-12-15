@@ -1,5 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(any(windows, target_os = "macos", test))]
+mod embedded;
 #[cfg(windows)]
 #[path = "win/mod.rs"]
 mod win;

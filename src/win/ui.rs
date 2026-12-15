@@ -57,7 +57,9 @@ const TIMES: usize = 3;
 const HTTPS: usize = 4;
 const TOGGLE: usize = 5;
 const RUN: usize = 6;
-const SETTINGS: usize = 7;
+const REMOTE: usize = 7;
+const ENTRY: usize = 8;
+const SETTINGS: usize = 9;
 const PROVIDER_LABEL: usize = SETTINGS + 1;
 const PROVIDER: usize = PROVIDER_LABEL + 1;
 const HOST_LABEL: usize = PROVIDER + 1;
@@ -105,6 +107,8 @@ const WIDGETS: &[(usize, Kind, &str, [i32; 4])] = &[
     (HTTPS, Label, "", [75, 112, 377, 20]),
     (TOGGLE, Button, "展开设置", [16, 125, 108, 32]),
     (RUN, Primary, "立即运行", [358, 125, 112, 32]),
+    (REMOTE, Button, "开启远控", [129, 125, 126, 32]),
+    (ENTRY, Button, "入口", [260, 125, 92, 32]),
     (SETTINGS, Label, "同步设置", [32, 184, 422, 24]),
     (PROVIDER_LABEL, Label, "DNS 服务商", [32, 220, 146, 20]),
     (PROVIDER, Combo, "", [183, 214, 271, 180]),
@@ -692,6 +696,10 @@ impl Ui {
 
     fn command(&mut self, id: usize) {
         match id {
+            REMOTE | ENTRY => {
+                crate::embedded::action(&self.snapshot, id == ENTRY);
+                self.render();
+            }
             TOGGLE => self.set_expanded(!self.expanded),
             PROVIDER => {
                 let selected = unsafe { SendMessageW(self.widgets[PROVIDER], CB_GETCURSEL, 0, 0) };
@@ -999,6 +1007,11 @@ impl Ui {
             (None, Some(next)) => format!("下次检查  {}", local_time(next)),
             (None, None) => String::new(),
         };
+        let (label, live) = crate::embedded::state(&self.snapshot);
+        text(self.widgets[REMOTE], label);
+        unsafe {
+            EnableWindow(self.widgets[ENTRY], i32::from(live));
+        }
         text(self.widgets[TIMES], &times);
         text(
             self.widgets[HTTPS],
@@ -1139,6 +1152,8 @@ impl Ui {
                 0,
             );
             for id in [
+                REMOTE,
+                ENTRY,
                 TOGGLE,
                 RUN,
                 SAVE,
@@ -1405,7 +1420,15 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 if wp >= ID
                     && matches!(
                         wp - ID,
-                        TOGGLE | RUN | SAVE | UNINSTALL | VIEW_CERT | SAVE_CHAIN | SAVE_KEY
+                        TOGGLE
+                            | RUN
+                            | REMOTE
+                            | ENTRY
+                            | SAVE
+                            | UNINSTALL
+                            | VIEW_CERT
+                            | SAVE_CHAIN
+                            | SAVE_KEY
                     ) =>
             {
                 ui.draw_button(unsafe { &*(lp as *const DRAWITEMSTRUCT) });

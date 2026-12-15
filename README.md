@@ -203,11 +203,15 @@ python3 prototypes/preview-ui.py
 python3 prototypes/tui.py
 ```
 
-## 独立 IPv6 远控实验版
+## IPv6 远控
+
+r3 测试分支提供 [单应用构建、登录后远控与回退说明](EMBEDDED.md)。以下独立安装和双 DMG 工作流仅适用于 r2。
+
+### r2 独立 IPv6 远控实验版
 
 macOS 和 Windows 的 --remote-status 只读现有本地服务状态并重查本机网卡。publication 为空时不得开放公网。默认没有公网监听器，启动应用或安装 DDNS 服务不会启动网关。配套源码由 upstream-patches/lock.json 锁定的 LewisOrton/tailremote 提交及主题补丁组成，使用及限制见补丁中的 gateway/README.md。TailRemote 及网关独立安装，不能控制首次登录界面。
 
-## macOS 发布签名与升级验收
+### r2 macOS 发布签名与升级验收
 
 旧的 ad hoc 打包已移除。scripts/package-macos.sh 默认要求正式签名和公证，--stage-only 仅供无凭据的构建阶段生成中间文件，不能分发。工作流 .github/workflows/macos.yml 仅在目标仓库首次创建 test/ipv6-r2-macos-sign 分支时触发，构建与签名在不同临时运行器，生成两份 DMG，不创建 Release。签名使用 release 环境并遵守已有分支限制和审批规则。在该环境安全导入原 Developer ID Application 的 MACOS_CERT_P12（base64）、MACOS_CERT_PASSWORD、固定 APPLE_TEAM_ID、APPLE_ID、APPLE_APP_PASSWORD。不要向聊天或仓库提交私钥。签名脚本只查临时钥匙串，匹配证书必须唯一，验证 Team ID、Developer ID 证书链要求和标识符，开启 hardened runtime 和时间戳，公证并装订 App 与 DMG。新增未审查嵌套 Mach-O 时停止，未来需逐一锁定其标识并由内向外签名。
 

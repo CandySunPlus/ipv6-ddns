@@ -1,0 +1,328 @@
+//! The desktop UI owns both unprivileged processes. No service-side launcher.
+#![cfg_attr(target_os = "linux", allow(dead_code))]
+use ipv6_ddns::Snapshot;
+#[cfg(any(windows, target_os = "macos"))]
+use std::path::PathBuf;
+use std::{
+    cell::RefCell,
+    io::{BufRead, BufReader, Write},
+    path::Path,
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+struct Worker(Child);
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.0.stdin.take();
+        for _ in 0..10 {
+            if matches!(self.0.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+fn worker(path: &Path, data: &[u8], status: bool) -> std::io::Result<Worker> {
+    let mut cmd = Command::new(path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    cmd.arg("--ddns-session")
+        .current_dir(path.parent().unwrap())
+        .stdin(Stdio::piped())
+        .stderr(Stdio::null())
+        .stdout(if status {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+    let mut child = Worker(cmd.spawn()?);
+    let pipe = child.0.stdin.as_mut().unwrap();
+    pipe.write_all(data)?;
+    pipe.write_all(b"\n")?;
+    Ok(child)
+}
+
+struct Session {
+    gateway: Worker,
+    host: Worker,
+    domain: String,
+    token: String,
+    last: Arc<Mutex<Option<Instant>>>,
+}
+impl Session {
+    fn start(
+        host: &Path,
+        gateway: &Path,
+        ddns: &Path,
+        domain: String,
+        ca: String,
+    ) -> Result<Self, &'static str> {
+        if ca.len() > 8192
+            || ca.matches("-----BEGIN").count() != 1
+            || ca.contains("PRIVATE")
+            || !ca.trim().starts_with("-----BEGIN CERTIFICATE-----")
+        {
+            return Err("请选择单张客户端 CA 公共证书（PEM），不能含私钥。");
+        }
+        let mut bytes = [0; 48];
+        getrandom::getrandom(&mut bytes).map_err(|_| "无法创建会话")?;
+        let secret: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let cfg = serde_json::to_vec(&serde_json::json!({
+            "ddns": ddns, "domain": domain, "ca": ca,
+            "bridge": &secret[32..64], "proof": &secret[64..]
+        }))
+        .map_err(|_| "无法初始化网关")?;
+        let host = worker(host, secret.as_bytes(), false)
+            .map_err(|_| "无法启动内置远控，请检查安装路径。")?;
+        let mut gateway =
+            worker(gateway, &cfg, true).map_err(|_| "无法启动内置网关，请检查安装路径。")?;
+        let reader = BufReader::new(gateway.0.stdout.take().unwrap());
+        let last = Arc::new(Mutex::new(None));
+        let signal = last.clone();
+        thread::spawn(move || {
+            for line in reader.lines().map_while(Result::ok) {
+                *signal.lock().unwrap() = (line == "READY").then(Instant::now);
+            }
+            *signal.lock().unwrap() = None;
+        });
+        Ok(Self {
+            gateway,
+            host,
+            domain,
+            token: secret[..32].into(),
+            last,
+        })
+    }
+    fn ready(&self) -> bool {
+        self.last
+            .lock()
+            .unwrap()
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(6))
+    }
+    fn status(&mut self, s: &Snapshot) -> Result<bool, &'static str> {
+        match self.host.0.try_wait() {
+            Ok(None) => (),
+            Ok(Some(e)) if e.code() == Some(41) => return Err("需授权录屏"),
+            Ok(Some(e)) if e.code() == Some(42) => return Err("需授权控制"),
+            _ => return Err("远控已退出"),
+        }
+        if !matches!(self.gateway.0.try_wait(), Ok(None)) {
+            return Err("网关已退出");
+        }
+        if !s
+            .settings
+            .as_ref()
+            .is_some_and(|v| v.auto_tls && v.domain == self.domain)
+        {
+            return Err("配置已变");
+        }
+        Ok(self.ready() && valid(s, &self.domain))
+    }
+}
+
+fn valid(s: &Snapshot, domain: &str) -> bool {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    s.tls_status.issued > 0
+        && s.tls_status.issued <= now
+        && now < s.tls_status.expires
+        && s.remote_publication.as_ref().is_some_and(|p| {
+            p.domain == domain
+                && p.confirmed_at <= now
+                && now < p.expires_at
+                && Some(p.address) == s.address
+        })
+}
+
+thread_local! {
+ static SESSION: RefCell<Option<Session>>=const {RefCell::new(None)};
+ static LABEL: RefCell<&'static str>=const {RefCell::new("开启远控")};
+}
+pub fn state(s: &Snapshot) -> (&'static str, bool) {
+    SESSION.with_borrow_mut(|slot| {
+        if let Some(session) = slot {
+            match session.status(s) {
+                Ok(true) => return ("停止远控", true),
+                Ok(false) => return ("等待中 · 停止", false),
+                Err(reason) => {
+                    *slot = None;
+                    LABEL.set(reason)
+                }
+            }
+        }
+        (LABEL.with_borrow(|l| *l), false)
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn paths() -> Option<(PathBuf, PathBuf)> {
+    let helpers = PathBuf::from("/Applications/IPv6 DDNS.app/Contents/Helpers");
+    Some((
+        helpers.join("TailRemote.app/Contents/MacOS/TailRemote"),
+        helpers.join("DDNSGateway.app/Contents/MacOS/DDNSGateway"),
+    ))
+}
+#[cfg(windows)]
+fn paths() -> Option<(PathBuf, PathBuf)> {
+    let helpers = crate::win::platform::installed_path()
+        .ok()?
+        .parent()?
+        .parent()?
+        .join("IPv6 DDNS")
+        .join("Helpers");
+    Some((
+        helpers.join("TailRemote.exe"),
+        helpers.join("DDNSGateway/DDNSGateway.exe"),
+    ))
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn action(s: &Snapshot, entry: bool) {
+    use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult};
+    let dialog = || MessageDialog::new().set_title("IPv6 DDNS · 当前桌面远控");
+    if entry {
+        if state(s).1 {
+            let message = SESSION.with_borrow(|slot| slot.as_ref().map(|x| format!(
+                "https://{}:8443/\n\n使用已安装客户端证书的浏览器，单独输入本次口令。请勿分享或截图。\n{}",
+                x.domain, x.token
+            )));
+            if let Some(message) = message {
+                dialog().set_description(message).show();
+            }
+        }
+        return;
+    }
+    LABEL.set("开启远控");
+    if SESSION.take().is_some() {
+        return;
+    }
+    let Some(settings) = s
+        .settings
+        .as_ref()
+        .filter(|v| v.auto_tls && valid(s, &v.domain))
+    else {
+        dialog()
+            .set_description("请先开启 HTTPS 自动签发，等待证书有效且 DNS-only AAAA 同步成功。")
+            .show();
+        return;
+    };
+    let (Some((host, gate)), Ok(ddns)) = (paths(), std::env::current_exe()) else {
+        return;
+    };
+    if !host.is_file() || !gate.is_file() {
+        dialog()
+            .set_description("请安装含远控组件的完整 IPv6 DDNS 到默认路径。")
+            .show();
+        return;
+    }
+    let prompt = format!(
+        "允许持有受信客户端证书和本次口令的人查看及控制当前桌面？\n仅在 {} 对应的已同步 IPv6 上监听 TCP/UDP 8443。不会更改防火墙。\n继续后请选择可信客户端 CA 公共证书。退出应用或停止远控即断开。",
+        settings.domain
+    );
+    if dialog()
+        .set_description(prompt)
+        .set_buttons(MessageButtons::OkCancel)
+        .show()
+        != MessageDialogResult::Ok
+    {
+        return;
+    }
+    let Some(path) = FileDialog::new()
+        .add_filter("客户端 CA 公共证书", &["pem", "crt"])
+        .pick_file()
+    else {
+        return;
+    };
+    use std::io::Read;
+    let mut ca = String::new();
+    if std::fs::File::open(path)
+        .and_then(|f| f.take(8193).read_to_string(&mut ca))
+        .is_err()
+    {
+        dialog().set_description("无法读取证书。").show();
+        return;
+    }
+    match Session::start(&host, &gate, &ddns, settings.domain.clone(), ca) {
+        Ok(session) => SESSION.set(Some(session)),
+        Err(message) => {
+            dialog().set_description(message).show();
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn pipe_session() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(format!("ddns-pipe-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let run = |name: &str, check: &str| {
+        let path = root.join(name);
+        std::fs::write(&path,format!("#!/bin/sh\n[ \"$1\" = --ddns-session ] || exit 1\nread -r line\n{check}\nread -r end\ntouch {name}.closed\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    };
+    let host = run("host", "[ \"${#line}\" = 96 ] || exit 1");
+    let gate = run(
+        "gate",
+        "case $line in *token*) exit 1;; *proof*) echo READY;; esac",
+    );
+    let start =
+        |ca: &str| Session::start(&host, &gate, &host, "host.example.test".into(), ca.into());
+    assert!(start("PRIVATE").is_err());
+    let mut session = start("-----BEGIN CERTIFICATE-----").unwrap();
+    for _ in 0..100 {
+        if session.ready() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10))
+    }
+    assert!(session.ready());
+    assert_eq!(session.token.len(), 32);
+    assert!(session.status(&Snapshot::default()).is_err());
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let address = "2001:db8::1".parse().unwrap();
+    let mut s = Snapshot {
+        settings: Some(
+            serde_json::from_value(
+                serde_json::json!({"auto_tls":true,"domain":"host.example.test"}),
+            )
+            .unwrap(),
+        ),
+        address: Some(address),
+        remote_publication: Some(ipv6_ddns::remote::Publication {
+            schema: 1,
+            domain: session.domain.clone(),
+            address,
+            confirmed_at: now,
+            expires_at: now + 120,
+        }),
+        ..Snapshot::default()
+    };
+    assert_eq!(session.status(&s), Ok(false));
+    s.tls_status.issued = now - 30;
+    s.tls_status.expires = now + 3600;
+    assert_eq!(session.status(&s), Ok(true));
+    s.address = None;
+    assert_eq!(session.status(&s), Ok(false));
+    s.settings.as_mut().unwrap().domain = "changed.example.test".into();
+    assert!(session.status(&s).is_err());
+    drop(session);
+    for name in ["gate.closed", "host.closed"] {
+        assert!(root.join(name).is_file())
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

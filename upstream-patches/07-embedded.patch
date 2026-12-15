@@ -1,0 +1,592 @@
+diff --git a/gateway/direct.py b/gateway/direct.py
+index 8d08777..9661444 100644
+--- a/gateway/direct.py
++++ b/gateway/direct.py
+@@ -83,7 +83,10 @@ def tls(args, host, pair=None):
+             with pem.open("xb") as f:
+                 f.write(encrypted + chain)
+             ctx.load_cert_chain(pem, password=password)
+-    ctx.load_verify_locations(cafile=args.client_ca)
++    if getattr(args, "ca_pem", None):
++        ctx.load_verify_locations(cadata=args.ca_pem)
++    else:
++        ctx.load_verify_locations(cafile=args.client_ca)
+     ctx.verify_mode = ssl.CERT_REQUIRED
+     ctx.num_tickets = 0
+     ctx.sni_callback = lambda sock, name, context: (
+@@ -166,6 +169,7 @@ class Gateway:
+         self.ip, self.port = ip, args.udp
+         self.backend = f"http://127.0.0.1:{args.backend}"
+         self.client = client
++        self.bridge = getattr(args, "bridge", None)
+         self.media = None
+         self.expiry = self.deadline = 0
+
+@@ -189,7 +193,11 @@ class Gateway:
+                 or not re.fullmatch(r"/[a-zA-Z0-9_./-]*", req.raw_path)
+                 or ".." in req.raw_path or "//" in req.raw_path):
+             raise web.HTTPForbidden()
++        if self.bridge and req.path.startswith(("/gateway-ready", "/api/update", "/api/direct", "/api/settings")):
++            raise web.HTTPForbidden()
+         headers = {"Origin": self.backend, "Content-Type": req.content_type}
++        if self.bridge:
++            headers["X-DDNS-Bridge"] = self.bridge
+         token = req.cookies.get("__Host-tr_direct", "")
+         if re.fullmatch("[a-f0-9]{32,64}", token):
+             headers["Cookie"] = "tr_direct=" + token
+@@ -223,6 +231,7 @@ class Gateway:
+
+ async def serve(args, client, initial):
+     host, ip, expiry = initial
++    check(getattr(args, "domain", host) == host)
+     check(bool(args.cert) == bool(args.key))
+     pair = None if args.cert else await asyncio.wait_for(read_ddns(args.ddns, "--gateway-tls"), 4)
+     ctx, end = tls(args, host, pair)
+@@ -245,8 +254,11 @@ async def serve(args, client, initial):
+     try:
+         while True:
+             async with asyncio.timeout(4):
+-                async with client.get(gate.backend + "/gateway-ready", allow_redirects=False) as r:
++                headers = {"X-DDNS-Bridge": gate.bridge} if gate.bridge else {}
++                async with client.get(gate.backend + "/gateway-ready", headers=headers, allow_redirects=False) as r:
+                     check(r.status == 204)
++                    if gate.bridge:
++                        check(r.headers.get("X-DDNS-Proof") == args.proof)
+                 h, addr, expiry = await current(args.ddns)
+                 if not args.cert:
+                     public = await read_ddns(args.ddns, "--gateway-chain")
+@@ -262,11 +274,16 @@ async def serve(args, client, initial):
+                 if not site:
+                     site = web.SockSite(runner, bound(ip, socket.SOCK_STREAM, args.https), ssl_context=ctx)
+                     await site.start()
+-                    print(f"https://{gate.authority}/", flush=True)
++                    if not gate.bridge:
++                        print(f"https://{gate.authority}/", flush=True)
++                if gate.bridge:
++                    os.write(1, b"READY\n")
+             await asyncio.sleep(2)
+     finally:
+         gate.close()
+         await runner.cleanup()
++        if gate.bridge:
++            os.write(1, b"WAIT\n")
+
+
+ async def main(args):
+@@ -283,6 +300,10 @@ async def main(args):
+                 initial = await asyncio.wait_for(current(args.ddns), 5)
+                 await serve(args, client, initial)
+             except (ClientError, ValueError, KeyError, TypeError, OSError, TimeoutError, x509.ExtensionNotFound):
++                if getattr(args,"bridge",None):
++                    os.write(1, b"WAIT\n")
++                    await asyncio.sleep(3)
++                    continue
+                 print("Direct IPv6 stopped. Waiting for verified publication, TLS and host.", flush=True)
+                 await asyncio.sleep(5)
+
+diff --git a/gateway/embedded.py b/gateway/embedded.py
+new file mode 100644
+index 0000000..0b058b3
+--- /dev/null
++++ b/gateway/embedded.py
+@@ -0,0 +1,51 @@
++"""Only entry point frozen into IPv6 DDNS. Anonymous pipes, no config file."""
++import asyncio
++import logging
++import json
++import os
++import re
++import stat
++import sys
++import threading
++from types import SimpleNamespace
++
++import direct
++
++
++def read_session(fd):
++    direct.check(stat.S_ISFIFO(os.fstat(fd).st_mode))
++    raw = bytearray()
++    while len(raw) < 16384:
++        c = os.read(fd, 1)
++        if c == b"\n":
++            cfg = json.loads(raw)
++            for key in ("bridge", "proof"):
++                direct.check(re.fullmatch("[0-9a-f]{32}", cfg[key]))
++            ca = cfg["ca"]
++            direct.check(ca.count("-----BEGIN")==1 and "PRIVATE" not in ca)
++            cert = direct.x509.load_pem_x509_certificate(ca.encode("ascii"))
++            direct.check(cert.extensions.get_extension_for_class(direct.x509.BasicConstraints).value.ca)
++            return SimpleNamespace(cert=None, key=None, https=8443, udp=8443, backend=17444,
++                                   ca_pem=ca, domain=cfg["domain"], ddns=cfg["ddns"],
++                                   bridge=cfg["bridge"], proof=cfg["proof"])
++        direct.check(c)
++        raw.extend(c)
++    raise ValueError()
++
++
++def stop_on_eof():
++    try:
++        os.read(0, 1)
++    finally:
++        os._exit(0)
++
++
++if __name__ == "__main__":
++    logging.disable(logging.CRITICAL)
++    try:
++        direct.check(sys.argv[1:] == ["--ddns-session"])
++        args = read_session(0)
++        threading.Thread(target=stop_on_eof, daemon=True).start()
++        asyncio.run(direct.main(args))
++    except Exception:
++        sys.exit(1)
+diff --git a/gateway/test_embedded.py b/gateway/test_embedded.py
+new file mode 100644
+index 0000000..33072f2
+--- /dev/null
++++ b/gateway/test_embedded.py
+@@ -0,0 +1,37 @@
++import json
++import os
++import subprocess
++import tempfile
++import unittest
++from pathlib import Path
++
++import embedded
++
++
++class Pipe(unittest.TestCase):
++    def test_client_ca_only(self):
++        with tempfile.TemporaryDirectory() as name:
++            root = Path(name)
++            subprocess.run(["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-x509",
++                            "-days", "1", "-subj", "/CN=Fixture",
++                            "-addext", "basicConstraints=critical,CA:TRUE",
++                            "-out", "viewer.crt", "-keyout", "viewer.key"],
++                           cwd=root, stderr=subprocess.DEVNULL, check=True)
++            def read(ca):
++                r, w = os.pipe()
++                with os.fdopen(r, "rb") as src, os.fdopen(w, "wb") as dest:
++                    cfg = dict(ddns="/fixture", domain="host.example.test",
++                               ca=ca, bridge="a"*32, proof="b"*32)
++                    dest.write(json.dumps(cfg).encode() + b"\n")
++                    dest.flush()
++                    return embedded.read_session(src.fileno())
++
++            ca = (root/"viewer.crt").read_text()
++            args = read(ca)
++            self.assertEqual((args.https, args.udp, args.backend), (8443, 8443, 17444))
++            for bad in [ca+ca, ca+"PRIVATE", ""]:
++                with self.assertRaises(ValueError):
++                    read(bad)
++            with (root/"viewer.crt").open() as f:
++                with self.assertRaises(ValueError):
++                    embedded.read_session(f.fileno())
+diff --git a/gateway/test_shutdown.py b/gateway/test_shutdown.py
+index 2c1c28b..4bd4786 100644
+--- a/gateway/test_shutdown.py
++++ b/gateway/test_shutdown.py
+@@ -91,8 +91,11 @@ class Shutdown(IsolatedAsyncioTestCase):
+                     '-out',label+'.crt','-keyout',label+'.key'],cwd=root,
+                     stderr=subprocess.DEVNULL,check=True)
+
++            proof = "a"*32
+             async def ready(req):
+-                return web.Response(status=204)
++                if req.headers.get("X-DDNS-Bridge") != "b"*32:
++                    return web.Response(status=403)
++                return web.Response(status=204, headers={"X-DDNS-Proof":proof})
+             app = web.Application()
+             app.router.add_get('/gateway-ready', ready)
+             runner = web.AppRunner(app)
+@@ -104,6 +107,9 @@ class Shutdown(IsolatedAsyncioTestCase):
+             args = SimpleNamespace(cert=None, key=None, client_ca=root/'viewer.crt',
+                 backend=runner.addresses[0][1],https=port,udp=port,ddns='fixture')
+             initial = ('localhost','::1',time.time()+120)
++            args.proof, args.bridge = proof, "b"*32
++            args.ca_pem = args.client_ca.read_text()
++            args.domain = 'localhost'
+             version = 'one'
+             async def read(binary, command):
+                 self.assertIn(command, ['--gateway-chain', '--gateway-tls'])
+@@ -111,6 +117,14 @@ class Shutdown(IsolatedAsyncioTestCase):
+                             key=(root/(version+'.key')).read_text() if command=='--gateway-tls' else '')
+             async with ClientSession() as client:
+                 with patch.object(direct,'current',return_value=initial), patch.object(direct,'read_ddns',read):
++                    args.domain = 'wrong.example.test'
++                    with self.assertRaises(ValueError):
++                        await direct.serve(args,client,initial)
++                    args.domain = 'localhost'
++                    args.proof = "c"*32
++                    with self.assertRaises(ValueError):
++                        await direct.serve(args,client,initial)
++                    args.proof = proof
+                     task = asyncio.create_task(direct.serve(args,client,initial))
+                     try:
+                         for version in ['one','two']:
+diff --git a/macos/Sources/TailRemote/App.swift b/macos/Sources/TailRemote/App.swift
+index 34d74fd..5e559f1 100644
+--- a/macos/Sources/TailRemote/App.swift
++++ b/macos/Sources/TailRemote/App.swift
+@@ -7,6 +7,11 @@ import ServiceManagement
+ @MainActor
+ enum TailRemoteApp {
+     static func main() {
++        #if DDNS_EMBEDDED
++        var info = stat()
++        guard fstat(STDIN_FILENO, &info) == 0, (info.st_mode & S_IFMT) == S_IFIFO, geteuid() != 0, CommandLine.arguments.dropFirst().elementsEqual(["--ddns-session"]),
++              isatty(STDIN_FILENO) == 0 else { exit(1) }
++        #else
+         if CommandLine.arguments.contains("--daemon") {
+             PrivilegedInputDaemon.run()
+         }
+@@ -16,6 +21,7 @@ enum TailRemoteApp {
+         if CommandLine.arguments.count == 1 {
+             TailRemoteCLI.activateExistingIfRunning()
+         }
++        #endif
+         let app = NSApplication.shared
+         let delegate = AppDelegate()
+         app.delegate = delegate
+@@ -54,6 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+         let headlessLaunch = CommandLine.arguments.contains("--headless")
+         let loginLaunch = headlessLaunch || NSAppleEventManager.shared().currentAppleEvent?
+             .paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == AEKeyword(keyAELaunchedAsLogInItem)
++        #if !DDNS_EMBEDDED
+         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+         statusItem.button?.image = Self.makeStatusBarIcon()
+         statusItem.button?.toolTip = "TailRemote"
+@@ -74,6 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+             }
+         }
+
++        #endif
+         let resources = Bundle.main.resourceURL!.appendingPathComponent("Web")
+         server = HostHTTPServer(
+             webRoot: resources,
+@@ -100,6 +108,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+                 }
+             }
+         )
++        #if DDNS_EMBEDDED
++        guard let line = readLine(), line.utf8.count == 96,
++              line.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { exit(1) }
++        // EOF, including an unexpected parent exit, revokes this session.
++        DispatchQueue.global().async {
++            _ = readLine()
++            exit(0)
++        }
++        for name in ["screen", "control"] {
++            guard PlatformPermissions.request(name) else { exit(name == "screen" ? 41 : 42) }
++        }
++        var config = DirectNetworkConfig(enabled: true, port: 17444, token: String(line.prefix(32)))
++        config.gatewayOnly = true
++        config.bridge = String(line.dropFirst(32).prefix(32))
++        config.proof = String(line.suffix(32))
++        host.directConfig = config
++        Task { @MainActor [self] in
++            do { try await server.configureDirect(host.directConfig) }
++            catch { exit(43) }
++        }
++        return
++        #endif
+         host.onDirectConfigChanged = { [server] config in
+             guard let server else { return }
+             try await server.configureDirect(config)
+@@ -586,7 +616,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+     @objc private func connectAgain() { Task { await connectTailnet() } }
+
+     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
++        #if !DDNS_EMBEDDED
+         openMainWindow()
++        #endif
+         return false
+     }
+
+diff --git a/macos/Sources/TailRemote/DirectNetwork.swift b/macos/Sources/TailRemote/DirectNetwork.swift
+index 215847c..3f283cb 100644
+--- a/macos/Sources/TailRemote/DirectNetwork.swift
++++ b/macos/Sources/TailRemote/DirectNetwork.swift
+@@ -5,6 +5,8 @@ import Security
+ struct DirectNetworkConfig: Equatable, Sendable {
+     static let defaultPort: UInt16 = 7444
+
++    var bridge = "" // Session only. Never serialized.
++    var proof = ""
+     var gatewayOnly = false
+     var enabled: Bool = false
+     var port: UInt16 = defaultPort
+diff --git a/macos/Sources/TailRemote/HostController.swift b/macos/Sources/TailRemote/HostController.swift
+index 027c573..0a2ae3e 100644
+--- a/macos/Sources/TailRemote/HostController.swift
++++ b/macos/Sources/TailRemote/HostController.swift
+@@ -24,7 +24,11 @@ final class HostController {
+     var access: TSAccess?
+     var networkError: String?
+     var displayError: String?
++    #if DDNS_EMBEDDED
++    var directConfig = DirectNetworkConfig()
++    #else
+     var directConfig: DirectNetworkConfig = SettingsStore.loadDirectNetwork()
++    #endif
+     private var directListening = false
+     var directError: String?
+     var onDirectConfigChanged: ((DirectNetworkConfig) async throws -> Void)?
+diff --git a/macos/Sources/TailRemote/Platform/PlatformInput.swift b/macos/Sources/TailRemote/Platform/PlatformInput.swift
+index 8d42d58..99251b4 100644
+--- a/macos/Sources/TailRemote/Platform/PlatformInput.swift
++++ b/macos/Sources/TailRemote/Platform/PlatformInput.swift
+@@ -149,11 +149,15 @@ final class PlatformInputSession: NSObject {
+
+     /// The session selects the display. Coordinates are normalized within its captured image.
+     func handle(_ data: Data) {
++        #if DDNS_EMBEDDED
++        guard !IsSecureEventInputEnabled() else { return }
++        #else
+         if IsSecureEventInputEnabled(),
+            PrivilegedInputClient.shared.forward(sessionID: sessionID, display: display, data: data) {
+             forwardedToDaemon = true
+             return
+         }
++        #endif
+         handleDirect(data)
+     }
+
+diff --git a/macos/Sources/TailRemote/Server.swift b/macos/Sources/TailRemote/Server.swift
+index 731d3bc..d6d641f 100644
+--- a/macos/Sources/TailRemote/Server.swift
++++ b/macos/Sources/TailRemote/Server.swift
+@@ -285,6 +285,13 @@ actor HostHTTPServer {
+             return .error("Direct connection required.", status: 403)
+         }
+
++        if !directConfig.bridge.isEmpty {
++            guard DirectNetworkConfig.constantTimeEqual(headers["x-ddns-bridge"] ?? "", directConfig.bridge)
++            else { return .error("Forbidden", status: 403) }
++            if request.path == "/gateway-ready" {
++                return HostResponse(status: 204, headers: ["x-ddns-proof": directConfig.proof])
++            }
++        }
+         if request.path == "/gateway-ready" {
+             return HostResponse(status: directConfig.gatewayOnly ? 204 : 403, headers: [:])
+         }
+diff --git a/macos/build.sh b/macos/build.sh
+index db2940a..0a759a9 100755
+--- a/macos/build.sh
++++ b/macos/build.sh
+@@ -68,6 +68,7 @@ if [[ "$configuration" == "release" ]]; then
+     fi
+     rm -rf "$ld_probe_dir"
+ fi
++if [[ "${DDNS_EMBEDDED:-0}" == 1 ]]; then build_flags+=(-Xswiftc -DDDNS_EMBEDDED); fi
+ swift build -c "$configuration" --arch "$arch" --product TailRemote "${build_flags[@]}"
+ products=$(swift build -c "$configuration" --arch "$arch" --show-bin-path)
+ app="$PWD/.build/TailRemote.app"
+diff --git a/windows/CMakeLists.txt b/windows/CMakeLists.txt
+index 1cb6ace..9d14db1 100644
+--- a/windows/CMakeLists.txt
++++ b/windows/CMakeLists.txt
+@@ -265,3 +265,7 @@ if(TAILREMOTE_BUILD_TESTS)
+     endforeach()
+   endif()
+ endif()
++
++if(DDNS_EMBEDDED)
++  target_compile_definitions(TailRemote PRIVATE DDNS_EMBEDDED=1)
++endif()
+diff --git a/windows/build.ps1 b/windows/build.ps1
+index c11ee34..4d4634b 100644
+--- a/windows/build.ps1
++++ b/windows/build.ps1
+@@ -3,6 +3,7 @@ param(
+     [ValidateSet('x64')][string]$Architecture='x64',
+     [string]$Version='2.0.0',
+     [string]$Cache=(Join-Path $env:LOCALAPPDATA 'TailRemoteBuild'),
++    [switch]$Embedded,
+     [switch]$Tests,
+     [switch]$UnitTests,
+     [switch]$HttpTests
+@@ -21,6 +22,7 @@ $buildHttpTests=if($HttpTests){'ON'}else{'OFF'}
+ & cmake -S "$root/windows" -B $build -A $platform `
+     "-DTAILREMOTE_BUILD_TESTS=$buildUnitTests" `
+     "-DTAILREMOTE_HTTP_TESTS=$buildHttpTests" `
++    "-DDDNS_EMBEDDED=$([int]$Embedded.IsPresent)" `
+     "-DTAILREMOTE_VERSION=$Version" | Out-Host
+ if($LASTEXITCODE -ne 0){throw 'CMake configure failed'}
+ & cmake --build $build --config Release --parallel | Out-Host
+diff --git a/windows/host/DirectNetwork.h b/windows/host/DirectNetwork.h
+index 14d9a03..794a691 100644
+--- a/windows/host/DirectNetwork.h
++++ b/windows/host/DirectNetwork.h
+@@ -13,6 +13,7 @@ struct DirectConfig {
+     uint16_t port = kDefaultPort;
+     std::string token;
+     bool gatewayOnly = false;
++    std::string bridge, proof; // memory only
+ };
+
+ struct DirectInterface {
+diff --git a/windows/host/Host.cpp b/windows/host/Host.cpp
+index 9bf97b9..d0bc013 100644
+--- a/windows/host/Host.cpp
++++ b/windows/host/Host.cpp
+@@ -31,7 +31,8 @@ JsonDoc parseBody(const std::string& text) {
+ using namespace host_detail;
+
+ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const char* testOutput,
+-           const HostTestOptions* options, std::string* errOut) {
++           const HostTestOptions* options, std::string* errOut, const std::string& embedded) {
++    const bool managed = !embedded.empty();
+     if (!test) options = nullptr;
+     const bool physicalModes = !test || testOutput;
+     int port = options ? options->port : (test ? 17582 : 17581);
+@@ -49,7 +50,15 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
+     std::mutex mutex;
+     std::mutex directServerMutex;
+     Tailnet net;
+-    DirectConfig directCfg = test ? DirectConfig{} : loadDirectConfig();
++    DirectConfig directCfg = test || managed ? DirectConfig{} : loadDirectConfig();
++    if (managed) {
++        if (embedded.size() != 96) return false;
++        directCfg.enabled = directCfg.gatewayOnly = true;
++        directCfg.port = 17444;
++        directCfg.token = embedded.substr(0, 32);
++        directCfg.bridge = embedded.substr(32, 32);
++        directCfg.proof = embedded.substr(64);
++    }
+     if (!test && directCfg.enabled && directCfg.token.empty()) {
+         directCfg.token = generateDirectToken();
+         if (!directCfg.token.empty()) saveDirectConfig(directCfg);
+@@ -66,6 +75,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
+     Transfer transfer(options ? options->transferDirectory : std::wstring{});
+     SessionMap sessions;
+     auto refresh = [&] {
++        if (managed) return;
+         bool wasConnected = false;
+         {
+             std::lock_guard lock(mutex);
+@@ -256,7 +266,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
+     registerCommonRoutes(server, false);
+     server.Get("/api/peers", [&](const Req& r, Res& res){
+         if (!local(r)) return replyError(res, "Local settings required", 403);
+-        if (!test) updaterMgr.checkIfStale(resolvedLanguage(), skippedUpdateVersion());
++        if (!managed && !test) updaterMgr.checkIfStale(resolvedLanguage(), skippedUpdateVersion());
+         std::vector<TailnetPeer> peers;
+         bool online = false;
+         {std::lock_guard lock(mutex); online = !net.authority.empty(); peers = net.peers;}
+@@ -400,7 +410,8 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
+         }
+         // Release revoked Direct sessions after both locks.
+     });
+-    if (port == 0) port = server.bind_to_any_port("127.0.0.1");
++    if (managed) { /* Only the direct loopback listener is allowed. */ }
++    else if (port == 0) port = server.bind_to_any_port("127.0.0.1");
+     else if (!server.bind_to_port("127.0.0.1", port)) port = -1;
+     if (port <= 0) {
+         if (errOut) *errOut = "TailRemote port is already in use";
+@@ -410,6 +421,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
+     if (!test && directCfg.enabled) {
+         std::lock_guard dlock(directServerMutex);
+         if (!applyDirectConfigLocked(directCfg, false)) {
++            if (managed) return false;
+             directBindPending.store(true, std::memory_order_release);
+         }
+     }
+@@ -488,7 +500,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
+                 rtc.ensureHevcSupported();
+                 if (SUCCEEDED(hrCom)) CoUninitialize();
+             }
+-            if (!test && (ticks == 50 || ticks % 108000 == 0)) {
++            if (!managed && !test && (ticks == 50 || ticks % 108000 == 0)) {
+                 updaterMgr.checkAsync(resolvedLanguage(), skippedUpdateVersion());
+             }
+             if (hasSessions && ticks % 2 == 0) {
+@@ -514,7 +526,8 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
+         server.stop();
+     });
+     if (options && options->listening) options->listening(port);
+-    server.listen_after_bind();
++    if (managed) { while (!quitting) Sleep(100); }
++    else server.listen_after_bind();
+     stopDirectServer();
+     maintenance.request_stop();
+     maintenance.join();
+diff --git a/windows/host/Host.h b/windows/host/Host.h
+index 12f8092..f8751fa 100644
+--- a/windows/host/Host.h
++++ b/windows/host/Host.h
+@@ -11,5 +11,6 @@ struct HostTestOptions {
+     std::function<void(int)> listening;
+ };
+ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow = nullptr, const char* testOutput = nullptr,
+-           const HostTestOptions* options = nullptr, std::string* errOut = nullptr);
++           const HostTestOptions* options = nullptr, std::string* errOut = nullptr,
++           const std::string& embedded = {});
+ }
+diff --git a/windows/host/HostAuth.cpp b/windows/host/HostAuth.cpp
+index 45e3475..4f95462 100644
+--- a/windows/host/HostAuth.cpp
++++ b/windows/host/HostAuth.cpp
+@@ -219,7 +219,12 @@ void registerDirectAuth(http::Server& srv, std::mutex& mutex, const DirectConfig
+             replyError(res, "Direct connection required.", 403);
+             return http::Server::HandlerResponse::Handled;
+         }
++        if (!cfgCopy.bridge.empty() && !constantTimeEqual(r.get_header_value("X-DDNS-Bridge"), cfgCopy.bridge)) {
++            res.status = 403;
++            return http::Server::HandlerResponse::Handled;
++        }
+         if (r.path == "/gateway-ready") {
++            if (!cfgCopy.proof.empty()) res.set_header("X-DDNS-Proof", cfgCopy.proof);
+             res.status = cfgCopy.gatewayOnly ? 204 : 403;
+             return http::Server::HandlerResponse::Handled;
+         }
+diff --git a/windows/host/Main.cpp b/windows/host/Main.cpp
+index f9b346b..2bc965f 100644
+--- a/windows/host/Main.cpp
++++ b/windows/host/Main.cpp
+@@ -16,6 +16,7 @@
+ #include <memory>
+ #include <mutex>
+ #include <thread>
++#include <string_view>
+ #include <vector>
+
+ namespace tv {
+@@ -290,6 +291,35 @@ LRESULT CALLBACK messages(HWND window, UINT msg, WPARAM w, LPARAM l) {
+ }
+ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
+     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
++#ifdef DDNS_EMBEDDED
++    HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
++    if (!args || std::wstring_view(args) != L"--ddns-session" || GetFileType(input) != FILE_TYPE_PIPE) return 1;
++    HANDLE processToken = nullptr;
++    TOKEN_ELEVATION elevation{};
++    DWORD count = 0;
++    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &processToken)) return 1;
++    bool allowed = GetTokenInformation(processToken, TokenElevation, &elevation, sizeof(elevation), &count)
++                   && !elevation.TokenIsElevated;
++    CloseHandle(processToken);
++    if (!allowed) return 1;
++    std::string secret;
++    char c;
++    while (ReadFile(input, &c, 1, &count, nullptr) && count == 1 && c != '\n') {
++        if (secret.size() >= 96 || !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return 1;
++        secret.push_back(c);
++    }
++    if (secret.size() != 96 || !count || c != '\n') return 1;
++    std::thread([input] {
++        DWORD n;
++        char b;
++        ReadFile(input, &b, 1, &n, nullptr);
++        quitting = true;
++    }).detach();
++    if (FAILED(RoInitialize(RO_INIT_MULTITHREADED))) return 1;
++    bool ok = tv::serve(false, quitting, nullptr, nullptr, nullptr, nullptr, secret);
++    RoUninitialize();
++    return ok ? 0 : 43;
++#endif
+     {
+         int wargc = 0;
+         if (LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &wargc)) {

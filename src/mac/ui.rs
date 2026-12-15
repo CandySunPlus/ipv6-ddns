@@ -54,6 +54,8 @@ struct Widgets {
     detail: Retained<NSTextField>,
     times: Retained<NSTextField>,
     https: Retained<NSTextField>,
+    remote: Retained<NSButton>,
+    entry: Retained<NSButton>,
     toggle: Retained<NSButton>,
     run: Retained<NSButton>,
     settings_title: Retained<NSTextField>,
@@ -254,6 +256,8 @@ fn build_widgets(mtm: MainThreadMarker, view: &NSView) -> Widgets {
         times: label(mtm, "", rect(75.0, 92.0, 377.0, 17.0), 11.0, false, &muted),
         https: label(mtm, "", rect(75.0, 112.0, 377.0, 19.0), 12.0, false, &ink),
         toggle: button(mtm, "展开设置", rect(16.0, 145.0, 108.0, 32.0)),
+        remote: button(mtm, "开启远控", rect(129.0, 145.0, 126.0, 32.0)),
+        entry: button(mtm, "入口", rect(260.0, 145.0, 92.0, 32.0)),
         run: button(mtm, "立即运行", rect(358.0, 145.0, 112.0, 32.0)),
         settings_title: label(
             mtm,
@@ -382,6 +386,8 @@ fn build_widgets(mtm: MainThreadMarker, view: &NSView) -> Widgets {
         &widgets.times,
         &widgets.https,
         &widgets.toggle,
+        &widgets.remote,
+        &widgets.entry,
         &widgets.run,
         &widgets.settings_title,
         &widgets.provider_label,
@@ -546,6 +552,17 @@ define_class!(
             self.tick();
         }
 
+        #[unsafe(method(remoteSession:))]
+        fn remote_session(&self, _sender:&AnyObject){
+            let snapshot=self.ui().snapshot.clone();
+            crate::embedded::action(&snapshot,false);
+            self.render();
+        }
+        #[unsafe(method(remoteEntry:))]
+        fn remote_entry(&self, _sender:&AnyObject){
+            let snapshot=self.ui().snapshot.clone();
+            crate::embedded::action(&snapshot,true);
+        }
         #[unsafe(method(toggleSettings:))]
         fn toggle_settings(&self, _sender: &AnyObject) {
             let expanded = self.ui().expanded;
@@ -1165,6 +1182,9 @@ impl Controller {
         widgets.filter.setEnabled(editable);
         widgets.suffix.setEnabled(editable && filter);
         widgets.auto_tls.setEnabled(editable);
+        let (label, live) = crate::embedded::state(&self.ui().snapshot);
+        title(&widgets.remote, label);
+        widgets.entry.setEnabled(live);
         widgets.run.setEnabled(ready && (!installed || initialized));
         widgets.save.setEnabled(installed && initialized && ready);
         widgets.uninstall.setEnabled(installed && active);
@@ -1335,6 +1355,10 @@ fn setup(hidden: bool, lock: File) -> Result<Retained<Controller>> {
 
     let widgets = &controller.ivars().widgets;
     unsafe {
+        widgets.remote.setTarget(Some(&controller));
+        widgets.remote.setAction(Some(sel!(remoteSession:)));
+        widgets.entry.setTarget(Some(&controller));
+        widgets.entry.setAction(Some(sel!(remoteEntry:)));
         widgets.toggle.setTarget(Some(&controller));
         widgets.toggle.setAction(Some(sel!(toggleSettings:)));
         widgets.run.setTarget(Some(&controller));

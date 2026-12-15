@@ -222,6 +222,12 @@ pub fn daemon_plist(run_at_load: bool, uid: u32, gid: u32) -> String {
 }
 
 pub fn tray_plist() -> String {
+    let app = "/Applications/IPv6 DDNS.app/Contents/MacOS/IPv6-DDNS";
+    let tray = if Path::new(app).is_file() {
+        app
+    } else {
+        EXECUTABLE
+    };
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -231,7 +237,7 @@ pub fn tray_plist() -> String {
 	<string>{TRAY_LABEL}</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>{EXECUTABLE}</string>
+		<string>{tray}</string>
 		<string>--tray</string>
 	</array>
 	<key>RunAtLoad</key>
