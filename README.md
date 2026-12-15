@@ -1,3 +1,7 @@
+## 检查 TailRemote 更新
+
+在仓库根目录运行 `python3 scripts/check-tailremote.py`（Windows 用 `py -3 scripts/check-tailremote.py`）。需要 Python 3.9+ 和 Git。工具在临时裸仓库比较当前锁、上游 main 和最新正式 vX.Y.Z 标签，显示各自 SHA、落后和领先提交数、对照链接以及各补丁是否可用。不会检出或运行候选代码，不会写本地工作树。详见 [升级和回退](upstream-patches/README.md)。
+
 # IPv6 DDNS
 
 面向 Linux、Windows 和 macOS 的 Rust IPv6 DDNS 客户端，支持 **Cloudflare 和阿里云 DNS** 同步单条 AAAA 记录。Linux 使用真实终端 TUI 配置和独立 systemd 服务；Windows 使用服务和托盘窗口；macOS 使用 LaunchDaemon 和菜单栏界面。
@@ -200,7 +204,7 @@ python3 prototypes/tui.py
 
 ## 独立 IPv6 远控实验版
 
-macOS 和 Windows 的 --remote-status 只读现有本地服务状态并重查本机网卡。publication 为空时不得开放公网。默认没有公网监听器，启动应用或安装 DDNS 服务不会启动网关。配套源码由 scripts/tailremote.patch 应用到 LewisOrton/tailremote 的 4535e56e3175387865e29c54324155e3ea98a42e，使用及限制见补丁中的 gateway/README.md。TailRemote 及网关独立安装，不能控制首次登录界面。
+macOS 和 Windows 的 --remote-status 只读现有本地服务状态并重查本机网卡。publication 为空时不得开放公网。默认没有公网监听器，启动应用或安装 DDNS 服务不会启动网关。配套源码由 upstream-patches/lock.json 锁定的 LewisOrton/tailremote 提交及主题补丁组成，使用及限制见补丁中的 gateway/README.md。TailRemote 及网关独立安装，不能控制首次登录界面。
 
 ## macOS 发布签名与升级验收
 

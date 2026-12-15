@@ -1,0 +1,12 @@
+diff --git a/macos/build.sh b/macos/build.sh
+index 374bbaa..db2940a 100755
+--- a/macos/build.sh
++++ b/macos/build.sh
+@@ -88,6 +88,7 @@ if [[ "$configuration" == "release" ]]; then
+     strip -N "$app/Contents/MacOS/TailRemote"
+ fi
+ 
++if [[ "${STAGE_UNSIGNED:-0}" == "1" ]]; then exit 0; fi
+ if [[ -n "${SIGN_IDENTITY:-}" ]]; then
+     identity=$SIGN_IDENTITY
+ else

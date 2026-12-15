@@ -1,0 +1,140 @@
+diff --git a/macos/Sources/TailRemote/DirectNetwork.swift b/macos/Sources/TailRemote/DirectNetwork.swift
+index 70d5694..215847c 100644
+--- a/macos/Sources/TailRemote/DirectNetwork.swift
++++ b/macos/Sources/TailRemote/DirectNetwork.swift
+@@ -5,12 +5,13 @@ import Security
+ struct DirectNetworkConfig: Equatable, Sendable {
+     static let defaultPort: UInt16 = 7444
+ 
++    var gatewayOnly = false
+     var enabled: Bool = false
+     var port: UInt16 = defaultPort
+     var token: String = ""
+ 
+     var dictionary: [String: Any] {
+-        ["enabled": enabled, "port": Int(port), "token": token]
++        ["gatewayOnly": gatewayOnly, "enabled": enabled, "port": Int(port), "token": token]
+     }
+ 
+     init(enabled: Bool = false, port: UInt16 = defaultPort, token: String = "") {
+@@ -24,6 +25,7 @@ struct DirectNetworkConfig: Equatable, Sendable {
+               let port = JSONObject.int(dict, "port"), (0...65535).contains(port),
+               let token = dict["token"] as? String else { return nil }
+         self.enabled = enabled
++        self.gatewayOnly = JSONObject.bool(dict, "gatewayOnly") ?? false
+         self.port = UInt16(port)
+         self.token = token
+     }
+diff --git a/macos/Sources/TailRemote/HostController.swift b/macos/Sources/TailRemote/HostController.swift
+index 5ba8b1a..027c573 100644
+--- a/macos/Sources/TailRemote/HostController.swift
++++ b/macos/Sources/TailRemote/HostController.swift
+@@ -277,7 +277,7 @@ final class HostController {
+                         guard directConfig.enabled, req.directToken == directConfig.token else {
+                             throw PlatformError("Direct access has expired.", status: 401)
+                         }
+-                        guard let hostIP = DirectNetwork.resolveHostIP(hostHeader: req.hostHeader, clientIP: req.clientIP) else {
++                        guard let hostIP = directConfig.gatewayOnly ? "127.0.0.1" : DirectNetwork.resolveHostIP(hostHeader: req.hostHeader, clientIP: req.clientIP) else {
+                             throw PlatformError("No active IPv4 interface available for Direct Network.", status: 500)
+                         }
+                         hostIPs = [hostIP]
+diff --git a/macos/Sources/TailRemote/Media/MediaEngine.swift b/macos/Sources/TailRemote/Media/MediaEngine.swift
+index 944b862..c89064d 100644
+--- a/macos/Sources/TailRemote/Media/MediaEngine.swift
++++ b/macos/Sources/TailRemote/Media/MediaEngine.swift
+@@ -188,7 +188,7 @@ final class MediaEngine {
+     func answer(sdp: String, displayID: CGDirectDisplayID, fps: Int, maxBitrateMbps: Int? = nil, showCursor: Bool = false, codec: String?,
+                 preferredCodec: String? = nil, hevcLevel: Int? = nil, maxCaptureSize: (width: Int, height: Int)? = nil, audio: Bool, hostIPs: [String], viewer: TSAccess.Node?, direct: Bool = false, switchDirection: Bool, trace: Bool = false) async throws -> (sessionID: String, sdp: String) {
+         let id = UUID().uuidString
+-        let transport = try backend.makeSession()
++        let transport = try backend.makeSession(gatewayOnly: direct && hostIPs == ["127.0.0.1"])
+         let capture = MediaCapture(transport: transport)
+         #if !TAILREMOTE_RELEASE_APP
+         var eventLogPath: String?
+diff --git a/macos/Sources/TailRemote/Media/MediaTransportBackend.swift b/macos/Sources/TailRemote/Media/MediaTransportBackend.swift
+index b417e97..a3b6809 100644
+--- a/macos/Sources/TailRemote/Media/MediaTransportBackend.swift
++++ b/macos/Sources/TailRemote/Media/MediaTransportBackend.swift
+@@ -105,7 +105,7 @@ protocol MediaTransportBackend: AnyObject {
+     var kind: MediaTransportBackendKind { get }
+     var supportedCodecs: [String] { get }
+ 
+-    @MainActor func makeSession() throws -> any MediaTransportSession
++    @MainActor func makeSession(gatewayOnly: Bool) throws -> any MediaTransportSession
+ }
+ 
+ #if !TAILREMOTE_RELEASE_APP
+@@ -156,3 +156,9 @@ enum MediaTransportRegistry {
+     }
+ }
+ #endif
++
++extension MediaTransportBackend {
++    @MainActor func makeSession() throws -> any MediaTransportSession {
++        try makeSession(gatewayOnly: false)
++    }
++}
+diff --git a/macos/Sources/TailRemote/Media/TailRTCBackend.swift b/macos/Sources/TailRemote/Media/TailRTCBackend.swift
+index 590151d..f79d276 100644
+--- a/macos/Sources/TailRemote/Media/TailRTCBackend.swift
++++ b/macos/Sources/TailRemote/Media/TailRTCBackend.swift
+@@ -23,8 +23,8 @@ final class TailRTCBackend: MediaTransportBackend {
+     }
+ 
+     @MainActor
+-    func makeSession() throws -> any MediaTransportSession {
+-        try TailRTCSession(useSystemAudioCapture: useSystemAudioCapture)
++    func makeSession(gatewayOnly: Bool) throws -> any MediaTransportSession {
++        try TailRTCSession(useSystemAudioCapture: useSystemAudioCapture, gatewayOnly: gatewayOnly)
+     }
+ }
+ 
+@@ -148,7 +148,7 @@ final class TailRTCSession: MediaTransportSession {
+     var contiguousScratch: [UInt8] = []
+ 
+     @MainActor
+-    init(useSystemAudioCapture: Bool = true) throws {
++    init(useSystemAudioCapture: Bool = true, gatewayOnly: Bool = false) throws {
+         self.useSystemAudioCapture = useSystemAudioCapture
+         var cfg = tailrtc_config_t()
+         let box = TailRTCCallbackBox(session: self)
+@@ -225,6 +225,7 @@ final class TailRTCSession: MediaTransportSession {
+         }
+         cfg.max_bitrate_bps = 25_000_000
+         cfg.min_bitrate_bps = 300_000
++        cfg.gateway_only = gatewayOnly ? 1 : 0
+         cfg.mtu = 1200
+ 
+         guard let created = tailrtc_create(&cfg) else {
+diff --git a/macos/Sources/TailRemote/Server.swift b/macos/Sources/TailRemote/Server.swift
+index f3a8261..731d3bc 100644
+--- a/macos/Sources/TailRemote/Server.swift
++++ b/macos/Sources/TailRemote/Server.swift
+@@ -198,7 +198,7 @@ actor HostHTTPServer {
+         }
+         guard gen == directGeneration else { return }
+ 
+-        let needsRestart = !listenerAlive || directConfig.port != config.port
++        let needsRestart = !listenerAlive || directConfig.port != config.port || directConfig.gatewayOnly != config.gatewayOnly
+         guard needsRestart else {
+             directConfig = config
+             authFailures.removeAll()
+@@ -206,7 +206,7 @@ actor HostHTTPServer {
+         }
+ 
+         // Start the new listener before stopping the existing one.
+-        let newServer = TailHTTPServer(host: "0.0.0.0", port: config.port, reuse: true, pacer: pacer)
++        let newServer = TailHTTPServer(host: config.gatewayOnly ? "127.0.0.1" : "0.0.0.0", port: config.port, reuse: true, pacer: pacer)
+         let newTask = Task {
+             do { try await newServer.run { request in await self.httpResponseDirect(to: request) } }
+             catch is CancellationError { }
+@@ -285,6 +285,9 @@ actor HostHTTPServer {
+             return .error("Direct connection required.", status: 403)
+         }
+ 
++        if request.path == "/gateway-ready" {
++            return HostResponse(status: directConfig.gatewayOnly ? 204 : 403, headers: [:])
++        }
+         // Direct Network listener is plain HTTP exposed directly on LAN/VPN; never trust
+         // client-supplied X-Forwarded-Proto or X-Forwarded-For headers.
+         let origin = "http://" + host

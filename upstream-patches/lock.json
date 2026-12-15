@@ -1,0 +1,14 @@
+{
+  "repository": "https://github.com/LewisOrton/tailremote.git",
+  "ref": "refs/heads/main",
+  "commit": "4535e56e3175387865e29c54324155e3ea98a42e",
+  "tree": "ac025a61a1cd9cc81e0016321e32db9b7c059a8d",
+  "previous": null,
+  "series": [
+    "01-tailrtc.patch",
+    "02-macos.patch",
+    "03-windows.patch",
+    "04-gateway.patch",
+    "05-packaging.patch"
+  ]
+}

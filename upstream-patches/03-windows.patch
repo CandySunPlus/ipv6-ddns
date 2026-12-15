@@ -1,0 +1,136 @@
+diff --git a/windows/host/DirectNetwork.cpp b/windows/host/DirectNetwork.cpp
+index 7d7384e..f81997e 100644
+--- a/windows/host/DirectNetwork.cpp
++++ b/windows/host/DirectNetwork.cpp
+@@ -119,6 +119,7 @@ DirectConfig loadDirectConfig() {
+     cfg.enabled = sub.boolean("enabled", false);
+     int port = sub.i32("port", int(DirectConfig::kDefaultPort));
+     cfg.port = isValidDirectPort(port) ? static_cast<uint16_t>(port) : DirectConfig::kDefaultPort;
++    cfg.gatewayOnly = sub.boolean("gatewayOnly", false);
+     cfg.token = sub.str("token");
+     return cfg;
+ }
+@@ -128,6 +129,7 @@ bool saveDirectConfig(const DirectConfig& cfg, std::string* err) {
+         auto sub = root.addObj("directNetwork");
+         sub.set("enabled", cfg.enabled)
+            .set("port", cfg.port)
++           .set("gatewayOnly", cfg.gatewayOnly)
+            .set("token", cfg.token);
+     }, err);
+ }
+diff --git a/windows/host/DirectNetwork.h b/windows/host/DirectNetwork.h
+index dc56997..14d9a03 100644
+--- a/windows/host/DirectNetwork.h
++++ b/windows/host/DirectNetwork.h
+@@ -12,6 +12,7 @@ struct DirectConfig {
+     bool enabled = false;
+     uint16_t port = kDefaultPort;
+     std::string token;
++    bool gatewayOnly = false;
+ };
+ 
+ struct DirectInterface {
+diff --git a/windows/host/Host.cpp b/windows/host/Host.cpp
+index 02a2f3f..9bf97b9 100644
+--- a/windows/host/Host.cpp
++++ b/windows/host/Host.cpp
+@@ -161,6 +161,17 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
+     };
+ 
+     auto applyDirectConfigLocked = [&](const DirectConfig& next, bool persist, std::string* applyErr = nullptr) -> bool {
++        if (next.enabled && next.gatewayOnly) {
++            // A managed service child may still carry the SYSTEM token.
++            HANDLE token = nullptr;
++            TOKEN_ELEVATION elevation{};
++            DWORD bytes = 0;
++            if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
++            bool allowed = GetTokenInformation(token, TokenElevation, &elevation,
++                                               sizeof(elevation), &bytes) && !elevation.TokenIsElevated;
++            CloseHandle(token);
++            if (!allowed) return false;
++        }
+         if (!next.enabled) {
+             if (persist && !saveDirectConfig(next, applyErr)) return false;
+             if (directServer) directServer->stop();
+@@ -193,8 +204,8 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
+         registerDirectAuth(*srv, mutex, directCfg, authFailures);
+         registerCommonRoutes(*srv, true);
+ 
+-        if (!test && !options) ensureFirewallRules();
+-        if (!srv->bind_to_port(options ? "127.0.0.1" : "0.0.0.0", next.port)) {
++        if (!test && !options && !next.gatewayOnly) ensureFirewallRules();
++        if (!srv->bind_to_port((options || next.gatewayOnly) ? "127.0.0.1" : "0.0.0.0", next.port)) {
+             std::string err = "Could not bind Direct Network port " + std::to_string(next.port);
+             if (applyErr) *applyErr = err;
+             std::lock_guard lock(mutex);
+diff --git a/windows/host/HostAuth.cpp b/windows/host/HostAuth.cpp
+index e538c23..45e3475 100644
+--- a/windows/host/HostAuth.cpp
++++ b/windows/host/HostAuth.cpp
+@@ -219,6 +219,10 @@ void registerDirectAuth(http::Server& srv, std::mutex& mutex, const DirectConfig
+             replyError(res, "Direct connection required.", 403);
+             return http::Server::HandlerResponse::Handled;
+         }
++        if (r.path == "/gateway-ready") {
++            res.status = cfgCopy.gatewayOnly ? 204 : 403;
++            return http::Server::HandlerResponse::Handled;
++        }
+         const bool isHTTPS = false;
+         const std::string origin = "http://" + host;
+         const std::string peer = directPeerIP(r);
+diff --git a/windows/host/HostSessionRoutes.cpp b/windows/host/HostSessionRoutes.cpp
+index 21d8b86..5815def 100644
+--- a/windows/host/HostSessionRoutes.cpp
++++ b/windows/host/HostSessionRoutes.cpp
+@@ -124,7 +124,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
+                 if (!directCfg.enabled || !isDirectCookieValid(r, directCfg.token)) {
+                     return replyError(res, "Authentication required.", 401);
+                 }
+-                ip = resolveDirectHostIP(r.get_header_value("Host"), owner);
++                ip = directCfg.gatewayOnly ? "127.0.0.1" : resolveDirectHostIP(r.get_header_value("Host"), owner);
+                 if (ip.empty()) return replyError(res, "No active IPv4 interface available for Direct Network.", 500);
+             } else {
+                 ip = net.ip;
+@@ -140,7 +140,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
+             targetDisplay = *d;
+         }
+         // Construct Session outside `mutex`.
+-        std::shared_ptr<Session> session = std::make_shared<Session>(rtc, targetDisplay, fps, cap, showCursor);
++        std::shared_ptr<Session> session = std::make_shared<Session>(rtc, targetDisplay, fps, cap, showCursor, isDirect && ip == "127.0.0.1");
+         if (!session->valid()) {
+             return replyError(res, "TailRTC initialization failed", 400);
+         }
+diff --git a/windows/host/rtc/Session.cpp b/windows/host/rtc/Session.cpp
+index e357cad..fc9980c 100644
+--- a/windows/host/rtc/Session.cpp
++++ b/windows/host/rtc/Session.cpp
+@@ -40,7 +40,7 @@ bool Rtc::ensureHevcSupported() {
+     return false;
+ }
+ 
+-Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCursor)
++Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCursor, bool gatewayOnly)
+     : rtc_(rtc), display_(std::move(display)), input_(display_.bounds),
+       fps_(fps), maxBitrate_(maxBitrate), maxBitrateAtomic_(maxBitrate),
+       lastTargetBitrate_(std::min(4000000, std::max(300000, maxBitrate))),
+@@ -63,6 +63,7 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
+     cfg.min_bitrate_bps = 300000u;
+     cfg.max_bitrate_bps = static_cast<uint32_t>(std::max(300000, maxBitrate_));
+     cfg.mtu = 1200u;
++    cfg.gateway_only = gatewayOnly;
+     cfg.tailscale_only = 1;
+ 
+     transport_ = tailrtc_create(&cfg);
+diff --git a/windows/host/rtc/Session.h b/windows/host/rtc/Session.h
+index 8689d65..c71367c 100644
+--- a/windows/host/rtc/Session.h
++++ b/windows/host/rtc/Session.h
+@@ -43,7 +43,7 @@ struct SessionDiag {
+ 
+ class Session {
+ public:
+-    Session(Rtc&, Display, int fps, int maxBitrate, bool showCursor = false);
++    Session(Rtc&, Display, int fps, int maxBitrate, bool showCursor = false, bool gatewayOnly = false);
+     ~Session();
+     bool valid() const { return transport_ != nullptr; }
+ 

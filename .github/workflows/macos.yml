@@ -2,6 +2,7 @@ name: Verified macOS packages
 on:
   push:
     branches: [test/ipv6-r2-macos-sign]
+    paths-ignore: ["upstream-patches/**", "scripts/check-tailremote.py", "scripts/tailremote.patch", ".github/workflows/**", "README.md", "licenses/**"]
 permissions:
   contents: read
 jobs:
@@ -16,19 +17,26 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
+      - id: lock
+        run: |
+          python3 - <<'PYTHON' >> "$GITHUB_OUTPUT"
+          import json, re
+          pin = json.load(open("upstream-patches/lock.json"))["commit"]
+          if not re.fullmatch("[0-9a-f]{40}", pin):
+              raise SystemExit("Bad pin")
+          print("sha=" + pin)
+          PYTHON
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: LewisOrton/tailremote
-          ref: 4535e56e3175387865e29c54324155e3ea98a42e
+          ref: ${{ steps.lock.outputs.sha }}
           path: upstream
           persist-credentials: false
       - id: stage
         run: |
           cargo test --locked
           sh scripts/package-macos.sh --stage-only
-          echo "99815c1a660860f2c3671a132f14aabde93ca04029699d3fa27a65c2f6e4d458  scripts/tailremote.patch" | shasum -a 256 -c -
-          git -C upstream apply --index ../scripts/tailremote.patch
-          test "$(git -C upstream write-tree)" = "ac025a61a1cd9cc81e0016321e32db9b7c059a8d"
+          python3 scripts/check-tailremote.py --apply-locked upstream
           npm install -g esbuild@0.28.2
           command -v xz
           cd upstream
