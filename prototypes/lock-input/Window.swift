@@ -17,7 +17,7 @@ struct Evidence {
     var surface: Surface
     var uninterrupted = true
     var approved = false
-    var pinnedPeer = false
+    var identity: Identity?
     var controlAllowed = false
     var transportLive = false
     var publicationValid = false
@@ -50,6 +50,7 @@ protocol MockHelper: AnyObject {
 final class Window {
     private weak var bound: Channel?
     private let helper: MockHelper
+    private let identity: Identity
     private let surface: Surface
     private var last: UInt64
     private let started: UInt64
@@ -60,9 +61,11 @@ final class Window {
     init?(channel: Channel, helper: MockHelper, inspect: @escaping () -> Evidence?,
           clock: @escaping () -> UInt64) {
         guard channel.claim(), let initial = inspect(),
+              let peers = initial.identity,
               case .locked(let owner, let generation) = initial.surface,
               owner == channel.owner, owner.uid != 0, owner.auditSession != 0,
               owner.graphicalSession != 0, generation != 0 else { return nil }
+        identity = peers
         bound = channel
         surface = initial.surface
         self.helper = helper
@@ -74,7 +77,7 @@ final class Window {
     }
 
     private func valid(_ channel: Channel, _ e: Evidence, _ now: UInt64) -> Bool {
-        bound === channel && !channel.closed && e.approved && e.pinnedPeer &&
+        bound === channel && !channel.closed && e.approved && e.identity == identity &&
         e.controlAllowed && e.transportLive && e.publicationValid && e.uninterrupted &&
         e.foreground == channel.owner && e.surface == surface &&
         now >= last && now - started < 15_000 &&

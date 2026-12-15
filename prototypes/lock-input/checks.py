@@ -1,4 +1,5 @@
 """No real input events, HTTP listeners, network clients, or machine configuration."""
+import asyncio
 import json
 import secrets
 import ssl
@@ -6,8 +7,9 @@ import subprocess
 import time
 import unittest
 from http.cookies import SimpleCookie
+from ipaddress import IPv6Address
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from aiohttp import web
 from multidict import CIMultiDict
@@ -84,11 +86,34 @@ class Link:
                                     client_ca=work / "viewer.crt", https=8443, udp=8443,
                                     backend=17777, bridge=self.bridge)
         self.wire = Wire(self.args)
-        self.gate = direct.Gateway(HOST, "::1", self.args, self)
+        # Synthetic GUA-shaped data for the production policy only. Never bound
+        # or resolved. Both DDNS IPC and the loop resolver are mocked below.
+        address = str(IPv6Address((0x2abc << 112) | secrets.randbits(112)))
+        self.gate = direct.Gateway(HOST, address, self.args, self)
         self.gate.expiry = time.time() + 60
         self.gate.deadline = time.monotonic() + 60
         self.proc = subprocess.Popen([work / "fixture"], stdin=-1, stdout=-1, text=True)
         self.proc.stdin.write(self.token + "\n" + self.bridge + "\n")
+
+    async def verify_publication(self, *, stale=False, host=HOST, extra=False, moved=False):
+        confirmed = int(time.time()) - (400 if stale else 1)
+        ip = self.gate.ip
+        if moved:
+            ip = str(IPv6Address(int(IPv6Address(ip)) ^ 1))
+        pub = dict(domain=host, schema=1, address=ip, confirmed_at=confirmed, expires_at=confirmed+360)
+        addresses = [ip, "::1"] if extra else [ip]
+        rows = [(0, 0, 0, "", (a, 0, 0, 0)) for a in addresses]
+        loop = asyncio.get_running_loop()
+        try:
+            with patch.object(direct, "read_ddns", AsyncMock(return_value=dict(schema=1, publication=pub))), \
+                    patch.object(loop, "getaddrinfo", AsyncMock(return_value=rows)):
+                h, addr, expiry = await direct.current("offline")
+            direct.check(h == HOST and addr == self.gate.ip and self.gate.valid())
+            self.gate.expiry = min(self.gate.expiry, expiry)
+            return True
+        except ValueError:
+            self.gate.close()
+            return False
 
     def step(self, step, **kwargs):
         self.proc.stdin.write(json.dumps(dict(step=step, **kwargs)) + "\n")
@@ -149,17 +174,35 @@ class Chain(unittest.IsolatedAsyncioTestCase):
 
     async def authorize(self, omit=None):
         link = self.link()
+        self.assertTrue(await link.verify_publication())
         reply = await link.post("auth", token=link.token)
         self.assertEqual(reply.status, 200)
         cookie = reply.cookies["__Host-tr_direct"]
         self.assertTrue(cookie["secure"] and cookie["httponly"])
         answer = await link.post("offer", cookie=cookie.value)
         self.assertEqual(answer.status, 200)
-        self.assertIn("::1 8443 typ host", json.loads(answer.body)["sdp"])
-        for step in ["approved", "localApproval", "trustedProcess", "control", "lock"]:
+        self.assertTrue((link.gate.ip + " 8443 typ host") in json.loads(answer.body)["sdp"])
+        for step in ["localApproval", "trustedProcess"]:
+            if step != omit:
+                self.assertEqual(link.step(step), "ok")
+        expected = "denied" if omit in ("localApproval", "trustedProcess") else "pending"
+        self.assertEqual(link.step("request"), expected)
+        for step in ["approved", "control", "lock"]:
             if step != omit:
                 self.assertEqual(link.step(step), "ok")
         return link
+
+    async def test_ddns_loss_closes_pinned_channel(self):
+        for change in [dict(stale=True), dict(extra=True), dict(moved=True), dict(host="other.example.test")]:
+            with self.subTest(change=change):
+                link = await self.authorize()
+                self.assertEqual(link.step("arm"), "armed")
+                self.assertEqual(link.step("probe"), "accepted")
+                self.assertFalse(await link.verify_publication(**change))
+                self.assertEqual(link.step("probe"), "denied")
+                self.assertEqual(link.step("count"), "1")
+                with self.assertRaises(web.HTTPServiceUnavailable):
+                    await link.post("auth", token=link.token)
 
     async def test_real_tls_rejects_absent_or_untrusted_client(self):
         link = self.link()
@@ -206,6 +249,44 @@ class Chain(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(link.step("arm"), "denied")
                 self.assertEqual(link.step("count"), "0")
 
+    async def test_signature_scope(self):
+        for reason in ("wrongRole", "oldBuild", "copy", "unsigned", "foreignHelper",
+                       "otherAudit", "noRuntime", "libraryException"):
+            with self.subTest(reason=reason):
+                link = await self.authorize("trustedProcess")
+                link.step(reason)
+                self.assertEqual(link.step("request"), "denied")
+                self.assertEqual(link.step("arm"), "denied")
+                self.assertEqual(link.step("probe"), "denied")
+                self.assertEqual(link.step("count"), "0")
+
+    async def test_pinned_media_dispatch_and_process_replacement(self):
+        link = await self.authorize()
+        self.assertEqual(link.step("arm"), "armed")
+        for step in ("picture", "unknownData"):
+            self.assertEqual(link.step(step), "denied")
+        self.assertEqual(link.step("probe"), "accepted")
+        link.step("trustedProcess")  # same reviewed build but new audit identities
+        self.assertEqual(link.step("probe"), "denied")
+        self.assertEqual(link.step("count"), "1")
+
+    async def test_independent_lock_target_required(self):
+        for change in ("notificationOnly", "targetChanged", "wrongGeneration", "wrongConsole"):
+            with self.subTest(change=change):
+                link = await self.authorize()
+                link.step(change)
+                self.assertEqual(link.step("arm"), "denied")
+                self.assertEqual(link.step("count"), "0")
+
+    async def test_removal_failure_still_revokes(self):
+        link = await self.authorize()
+        self.assertEqual(link.step("arm"), "armed")
+        self.assertEqual(link.step("probe"), "accepted")
+        self.assertEqual(link.step("removalFailed"), "retryRemoval")
+        self.assertEqual(link.step("probe"), "denied")
+        self.assertEqual(link.step("unregistered"), "ok")
+        self.assertEqual(link.step("count"), "1")
+
     async def test_expiry_and_reconnect(self):
         link = await self.authorize()
         self.assertEqual(link.step("arm"), "armed")
@@ -242,7 +323,7 @@ class Chain(unittest.IsolatedAsyncioTestCase):
     async def test_revocation_is_terminal(self):
         for reason in ("disconnect lost revoke switch otherUser logout unlock relock secureField "
                        "unknown untrusted readOnly mismatch gap noEvidence stale expired rollback "
-                       "failed wrongChannel repeat unregistered pending future").split():
+                       "failed wrongChannel repeat unregistered pending future targetChanged wrongGeneration wrongConsole").split():
             with self.subTest(reason=reason):
                 link = await self.authorize()
                 self.assertEqual(link.step("arm"), "armed")

@@ -4,6 +4,12 @@
 
 [Swift 离线原型及复现说明](prototypes/lock-input/README.md)覆盖现有网关和上游口令校验、短时窗口以及模拟助手计数。正式构建不包含原型。
 
+## 真机对照及范围
+
+用户反馈，独立公证版 TailRemote v2.1.0 在本人批准 Remote Unlock 后，已登录会话锁屏可由已认证客户端手动解锁。完全注销后该版连接中断。此处只记录对照结果，不代表嵌入版已通过，不开展登录窗口开发。未记录设备标识或认证信息。
+
+核对 [v2.1.0](https://github.com/LewisOrton/tailremote/blob/b553371740ef42e4b035d7133d76ef01510dd582/macos/Sources/TailRemote/Platform/PrivilegedInputDaemon.swift) 与锁定上游版本，输入助手的 Git blob 均为 `6b86f4a0479adb7274882a4ee83199d2d1bd8368`。相同源码不意味着签名、指定要求、系统批准或 TCC 授权可移植。现有官方助手必须保持独立。
+
 ## 为什么不能直接接上上游
 
 基于 [4535e56 的进程与 IPC](https://github.com/LewisOrton/tailremote/blob/4535e56e3175387865e29c54324155e3ea98a42e/macos/Sources/TailRemote/Platform/PrivilegedInputDaemon.swift#L288-L429) 和 [启动配置](https://github.com/LewisOrton/tailremote/blob/4535e56e3175387865e29c54324155e3ea98a42e/macos/Packaging/com.reddawn.tailremote.daemon.plist) 逐项核对。

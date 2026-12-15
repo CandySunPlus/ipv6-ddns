@@ -45,8 +45,21 @@ def compile_fixture(repo, work):
     code += next(line for line in server.splitlines() if "static let authMaxFailures" in line) + "\n"
     code += between(server, "    private func isRateLimited", "    private func handleDirectAuth")
     code += between(server, "    private func completeDirectAuth", "    // MARK: - Shared File").replace("private func ", "func ")
-    (work / "Upstream.swift").write_text(code + "}\n")
+    media = (src / "Media/MediaEngine.swift").read_text()
+    code += "}\nextension PinnedMedia {\n"
+    for marker in ("pictureReady", "requestKeyframe"):
+        code += next(line for line in media.splitlines() if "static let " + marker + " =" in line) + "\n"
+    code += "    func wire() {\n"
+    code += between(media, "        transport.onConnected = ", "    func notifyDirectionChange()")
+    daemon = (src / "Platform/PrivilegedInputDaemon.swift").read_text()
+    policy = between(daemon, "    static func setEnabled(", "\n}")
+    policy = policy.replace("SMAppService.", "MockService.")
+    if "import " in policy or "SMAppService" in policy:
+        raise ValueError("expected isolated service policy")
+    code += "}\nenum Registration {\n    static let service = MockService.shared\n"
+    (work / "Upstream.swift").write_text(code + policy + "\n}\n")
     subprocess.run(["swiftc", "-module-cache-path", str(WORK / "modules"),
+                    str(HERE / "MediaFixture.swift"), str(HERE / "PeerTrust.swift"),
                     str(HERE / "Approval.swift"), str(HERE / "Window.swift"), str(HERE / "Fixture.swift"),
                     str(work / "Upstream.swift"), "-o", str(work / "fixture")], check=True)
     return checkout / "gateway"

@@ -17,13 +17,24 @@ python3 -B run.py /path/to/local/tailremote
 | 环节 | 测过的代码 | 仍模拟的部分 |
 | --- | --- | --- |
 | 客户端身份 | 锁定版 direct.tls，TLS 1.3 双向握手及加密请求，拒绝缺失或不受信任的客户端 | MemoryBIO 内存传输，没有浏览器、网络接口或 HTTP 解析器 |
-| 会话口令 | direct.Gateway.handle 的来源限制、桥接头、Cookie、offer 与候选改写。运行器从锁定版 Server.swift 和 DirectNetwork.swift 提取并编译原有口令比较、失败限速、Cookie 验证和来源比较函数 | Swift HTTP 和配置适配器、合成 SDP、媒体连接回调。没有运行整个 macOS 宿主或真实 WebRTC |
+| 会话口令 | direct.Gateway.handle 的来源限制、桥接头、Cookie、offer 与候选改写。运行器从锁定版 Server.swift 和 DirectNetwork.swift 提取并编译原有口令比较、失败限速、Cookie 验证和来源比较函数 | Swift HTTP 和配置适配器、合成 SDP。没有运行整个 macOS 宿主或真实 WebRTC |
+| 地址 | direct.current 和 direct.publication 核对时限、确切域名和单一 AAAA。过期、混入另一地址或 IP 轮换时关闭网关并触发断开 | 合成 DDNS 状态、内存 DNS 返回值和轮询调度。没有真实解析或监听 |
+| 数据通道 | 从锁定版 MediaEngine.swift 提取 onConnected、onDataChannelMessage 和 onDisconnected 回调。只有连接成功才创建授权对象，媒体提示不算探针，断开回调终止会话 | 传输、视频和 Controls.handle 目的端为测试替身，只接受固定无键值探针。未向真实设备发送数据 |
+| 注册和撤销 | 从 PrivilegedInputDaemon.swift 提取 setEnabled 分支。先同意并核验身份，再进入等待批准。撤销先废止授权，再请求注销，注销失败仍拒绝输入 | 将系统 API 静态替换为 MockService。未导入上游守护进程或原服务标识，不发起注册 |
 | 控制许可 | 成功 offer 后才建立独立 Channel，额外要求系统批准、本地用户同意、受信进程、可控制状态和同一控制台的锁定证据 | 本地观察值、签名验证、连接对象、时钟与批准状态为测试注入。上游 cookie 本身不能赋予锁屏输入权 |
 | 投递 | Window.swift 每次校验后同步调用 MockHelper.accept。正例计数从 0 到 2，网关关闭后仍为 2 | 无 IPC、无 HID、无键值。Approval.swift 的 macOS 分支只转换 SMAppService.Status，Linux 不编译该分支 |
 
 会话绑定使用对象身份，同时核对 UID、审计会话、图形会话和单次锁定代次。测试额外限定同一 TLS 连接并检查重连。现实浏览器会复用或更换 HTTP 连接，正式实现还需把已批准的 offer 与实际已建立的 DTLS/SCTP 控制通道绑定，不能把网页连接、IP 或 Cookie 误当作该通道。原型一次授权最多 15 秒、128 次探针，证据最多 250 毫秒，属于测试参数。超时在投递时检查。退出、切换、解锁、证据中断及撤销直接废止授权，重新锁定不会恢复。普通安全输入框始终不能产生锁定证据。
 
-八组测试覆盖正向链、缺证及错证、错误口令及限速、错误桥接值、来源和 Cookie、相同客户端新连接、缺任一授权、切换后切回、过期边界、撤销、重连、回放、模拟助手失败及证据缺失。模拟输入只能由同进程测试驱动，不能把 Fixture.swift 的标准输入命令解释器接到生产服务。
+13 组测试覆盖正向链、缺证及错证、错误口令及限速、错误桥接值、来源和 Cookie、相同客户端新连接、缺任一授权、切换后切回、过期边界、撤销、重连、回放、模拟助手失败及证据缺失。模拟输入只能由同进程测试驱动，不能把 Fixture.swift 的标准输入命令解释器接到生产服务。
+
+## 本次签名与目标核验
+
+PeerTrust.swift 为宿主和候选助手生成不同的 Apple Developer ID 指定要求，约束 Apple 证书链、Team ID、角色标识和每个签名架构对应的 CDHash。锁定版本仍使用 com.reddawn.tailremote 作为嵌入宿主标识，该标识单独不能建立信任。助手使用独立的候选标识 com.ipv6ddns.lock-input。没有内置有效签名或生产团队配置，不查找、注册或撤销独立版助手。不要把 Fixture.swift 的测试身份用于审核或运行安装包。
+
+每次投递都重新检查两端身份、签名、位置、严格运行时、库校验、发起用户和会话。已授权期间替换进程，即使版本不变也拒绝。测试使用模拟签名事实和进程代次。macOS 分支提供只读的 Security.framework 审计令牌核验函数，未连接 IPC，尚未用 Apple SDK 类型检查。正式接入必须从系统提供的同一连接取令牌，从独立审核的发布清单取各架构签名哈希，校验规范安装路径与 entitlements，不能接受对端提供的判断。真实进程不得使用测试 UUID 替代审计身份。只持有当前本地测试签名的构建无法满足这个要求。
+
+原型分别检查锁定事件与投递前的目标证据，二者必须指向相同的控制台和同一次锁定。测试通过夹具构造第二份观察值以验证缺失和错配。尚无可用的独立系统观察源，不能用旧通知派生第二份证据。真实输入路径维持禁用。
 
 ## 真实接入的前置条件
 

@@ -39,12 +39,60 @@ final class Fixture {
     var offered = false
     var now: UInt64 = 1000
     let monitor = ConsoleMonitor()
-    var approval = Approval.absent
+    let media = PinnedMedia()
+    var pair: Pair?
+    var replay = false
+    func syntheticPair(_ variant: String) -> Pair {
+        let team = "TESTTEAM00"
+        let host = Pin(role: .host, team: team, cdhash: String(repeating: "a", count: 40))
+        let helper = Pin(role: .helper, team: team, cdhash: String(repeating: "b", count: 40))
+        let otherTeam = Pin(role: .helper, team: "OTHERORG00", cdhash: helper.cdhash)
+        let old = Pin(role: .host, team: team, cdhash: String(repeating: "c", count: 40))
+        let actual = variant == "wrongRole" ? helper : (variant == "oldBuild" ? old : host)
+        return Pair(
+            host: Peer(process: UUID(), pin: actual, signatureValid: variant != "unsigned",
+                       canonicalInstall: variant != "copy", hardened: true, libraryException: false,
+                       console: variant == "otherAudit" ? other : owner),
+            helper: Peer(process: UUID(), pin: variant == "foreignHelper" ? otherTeam : helper,
+                         signatureValid: true, canonicalInstall: true, hardened: variant != "noRuntime",
+                         libraryException: variant == "libraryException", console: nil),
+            expectedHost: host, expectedHelper: helper)
+    }
+    func connect() -> Bool {
+        guard authenticated, offered, channel == nil, !media.closed else { return false }
+        media.didStart = { [weak self] in
+            guard let self else { return }
+            let source = Channel(owner: owner)
+            channel = source
+            monitor.change(.foreground(owner))
+            evidence = Evidence(foreground: owner, surface: .desktop, transportLive: true,
+                                publicationValid: true, observedAt: now)
+            media.controls.receive = { [weak self] in self?.deliver(source) }
+        }
+        media.didFinish = { [weak self] in self?.stop() }
+        media.wire()
+        media.transport.onConnected?()
+        return channel != nil
+    }
+    func deliver(_ source: Channel) {
+        guard let window, media.connected, !media.closed else { return }
+        if window.send(.synthetic, from: source, number: replay ? 0 : next) { next += 1 }
+    }
+    var approval: Approval {
+        switch MockService.shared.status {
+        case .notRegistered: return .absent
+        case .requiresApproval: return .pending
+        case .enabled: return .enabled
+        }
+    }
+    var corroborated: Surface?
     var evidence: Evidence?
     func snapshot() -> Evidence? {
         guard var item = evidence else { return nil }
         item.approved = approval.permits(localConsent: item.approved)
-        item.surface = monitor.surface
+        item.identity = pair?.verify(owner: owner)
+        guard let corroborated, corroborated == monitor.surface else { return nil }
+        item.surface = corroborated
         item.foreground = monitor.foreground
         return item
     }
@@ -56,6 +104,7 @@ final class Fixture {
         self.bridge = bridge
     }
     func stop() {
+        if channel != nil { media.closed = true }
         window?.revoke()
         channel?.disconnect()
         offered = false
@@ -81,32 +130,58 @@ final class Fixture {
             offered = true
             return "200"
         case "connected":
-            guard authenticated, offered, channel == nil else { stop(); return "denied" }
-            channel = Channel(owner: owner)
-            monitor.change(.foreground(owner))
-            evidence = Evidence(foreground: owner, surface: .desktop, transportLive: true,
-                                publicationValid: true, observedAt: now)
-        case "approved": approval = .enabled
-        case "pending": approval = .pending; window?.revoke()
-        case "unregistered": approval = .absent; window?.revoke()
+            guard connect() else { stop(); return "denied" }
+        case "request":
+            guard evidence?.approved == true, pair?.verify(owner: owner) != nil else { return "denied" }
+            do { try Registration.setEnabled(true) } catch { return "denied" }
+            return MockService.shared.prompted && approval == .pending ? "pending" : "denied"
+        case "approved":
+            if approval == .pending { MockService.shared.status = .enabled }
+        case "pending":
+            MockService.shared.status = .requiresApproval
+            window?.revoke()
+        case "unregistered", "removalFailed":
+            evidence?.approved = false
+            window?.revoke()
+            MockService.shared.failRemoval = input["step"] == "removalFailed"
+            do { try Registration.setEnabled(false) } catch { return "retryRemoval" }
         case "localApproval": evidence?.approved = true
-        case "trustedProcess": evidence?.pinnedPeer = true
+        case "trustedProcess", "wrongRole", "oldBuild", "copy", "unsigned",
+             "foreignHelper", "otherAudit", "noRuntime", "libraryException":
+            pair = syntheticPair(input["step"] ?? "")
         case "control": evidence?.controlAllowed = true
-        case "lock": monitor.change(.locked(owner))
+        case "lock", "notificationOnly":
+            monitor.change(.locked(owner))
+            corroborated = input["step"] == "lock" ? monitor.surface : nil
+        case "targetChanged": corroborated = .desktop
+        case "wrongGeneration": corroborated = .locked(owner, 99)
+        case "wrongConsole": corroborated = .locked(other, 1)
         case "arm":
             guard let channel, window == nil else { stop(); return "denied" }
             window = Window(channel: channel, helper: helper, inspect: { [weak self] in self?.snapshot() },
                             clock: { [weak self] in self?.now ?? 0 })
             monitor.active = window
             return window == nil ? "denied" : "armed"
-        case "probe", "wrongChannel", "repeat":
-            guard let channel, let window else { return "denied" }
-            let source = input["step"] == "wrongChannel" ? Channel(owner: owner) : channel
+        case "probe", "wrongChannel", "repeat", "picture", "unknownData":
             let prior = helper.count
-            let ok = window.send(.synthetic, from: source, number: input["step"] == "repeat" ? 0 : next)
-            precondition(helper.count == prior + (ok ? 1 : 0))
-            if ok { next += 1 }
-            return ok ? "accepted" : "denied"
+            replay = input["step"] == "repeat"
+            let source: PinnedMedia
+            if input["step"] == "wrongChannel" {
+                source = PinnedMedia()
+                let other = Channel(owner: owner)
+                source.controls.receive = { [weak self] in self?.deliver(other) }
+                source.wire()
+                source.transport.onConnected?()
+            } else { source = media }
+            let packet: Data
+            switch input["step"] {
+            case "picture": packet = Data("video-ready".utf8)
+            case "unknownData": packet = Data()
+            default: packet = Controls.sentinel
+            }
+            source.transport.onDataChannelMessage?(packet)
+            replay = false
+            return helper.count == prior + 1 ? "accepted" : "denied"
         case "lost": evidence?.transportLive = false; window?.revoke()
         case "switch": monitor.change(.foreground(other))
         case "otherUser": monitor.change(.foreground(Console(uid: 502, auditSession: 12, graphicalSession: 8)))
@@ -119,7 +194,7 @@ final class Fixture {
         case "lastInstant": now += 14999; evidence?.observedAt = now
         case "tick": now += 1; evidence?.observedAt = now
         case "future": evidence?.observedAt = now + 1
-        case "untrusted": evidence?.pinnedPeer = false; window?.revoke()
+        case "untrusted": pair = nil; window?.revoke()
         case "readOnly": evidence?.controlAllowed = false; window?.revoke()
         case "mismatch": evidence?.publicationValid = false; window?.revoke()
         case "gap": evidence?.uninterrupted = false; window?.revoke()
@@ -129,7 +204,7 @@ final class Fixture {
         case "rollback": now -= 1; evidence?.observedAt = now
         case "failed": helper.available = false
         case "revoke": window?.revoke()
-        case "disconnect": stop()
+        case "disconnect": media.transport.onDisconnected?(); if channel == nil { stop() }
         case "count": return String(helper.count)
         default: stop(); return "denied"
         }
