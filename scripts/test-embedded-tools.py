@@ -2,6 +2,7 @@ import runpy
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 def load(script):
     return runpy.run_path(str(Path(__file__).with_name(script)))
@@ -35,6 +36,28 @@ class Tools(unittest.TestCase):
             (root / "Helpers/TailRemote.exe").write_bytes(b"invalid")
             with self.assertRaises(ValueError):
                 check("win", root)
+
+    def test_gateway_compat_is_explicit_and_local(self):
+        module = load("local-sign-macos.py")
+        policy = module["local_entitlements"]
+        for bid in (None, "com.ipv6ddns.app", "com.reddawn.tailremote", module["GATEWAY"]):
+            self.assertEqual(policy(bid, False), {})
+            self.assertEqual(policy(bid, True), {module["LOCAL_LIBRARY_EXCEPTION"]: True}
+                             if bid == module["GATEWAY"] else {})
+        for script in ("sign-macos.sh", "sign-helpers.py"):
+            self.assertNotIn(module["LOCAL_LIBRARY_EXCEPTION"],
+                             Path(__file__).with_name(script).read_text())
+        with patch("subprocess.run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = b""
+            with self.assertRaises(SystemExit):
+                module["smoke"]("/fixture")
+            run.return_value.stdout = b"DDNSGateway self-test OK\n"
+            module["smoke"]("/fixture")
+            self.assertEqual(run.call_args.args[0], ["/fixture", "--self-test"])
+            run.return_value.returncode = 1
+            with self.assertRaises(SystemExit):
+                module["smoke"]("/fixture")
 
     def test_test_signing_order(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -25,7 +25,7 @@
 - macOS 13+，使用与架构匹配的 Python、Xcode、xz、esbuild 0.28.2。执行 `bash scripts/build-embedded-macos.sh /path/to/pinned-checkout`。产出 dist/IPv6 DDNS.app 的待签名中间文件。上游 LaunchDaemon 和更新入口不随内置模式启动。
 - Windows x64 使用 VS 2022 C++、Windows SDK、CMake、Inno Setup 6.3+（ISCC.exe 在 PATH）。执行 `./scripts/build-embedded-windows.ps1 -Upstream C:\path\to\pinned-checkout`。产出 dist/IPv6-DDNS-r3-x64.exe。固定安装到 Program Files 下的 IPv6 DDNS，Helpers 内为录屏组件、Web 资源和网关。安装程序需要写程序目录的权限，安装后不自动启动。Windows 代码签名尚未接入。
 - 每次开启由用户进程建立匿名管道，首次生成 128 位口令，另在每次启动时独立生成两段进程间认证值。内置主机仅监听 127.0.0.1:17444，网关验证本次主机应答后才监听。网关只得到客户端 CA 公共证书、域名、认证值及本机 DDNS 工具路径，通过已有授权接口获取服务端证书对。DNS 凭据不传入。管道关闭即退出，默认不恢复。启动中的 CA 变更需停止后重新选择。
-- 使用 `python3 scripts/check-tailremote.py` 自动对比 main 和最新稳定版并在临时索引试应用 01–07。07 单独维护内置启动和网关握手。冲突时按 [上游维护说明](upstream-patches/README.md) 重放、人工审核和测试。不得执行未经审核的候选提交或自动更新签名包。
+- 使用 `python3 scripts/check-tailremote.py` 自动对比 main 和最新稳定版并在临时索引试应用 01–08。07 维护内置启动和网关握手，08 增加无监听启动自检。冲突时按 [上游维护说明](upstream-patches/README.md) 重放、人工审核和测试。不得执行未经审核的候选提交或自动更新签名包。
 
 ### macOS 放行前检查
 
@@ -84,3 +84,17 @@ python3 scripts/safari-bookmarks.py devices.html --device 书房 mac.example.tes
 ```
 
 仅传入公开显示名和 DNS 名，脚本不读取本机设置。保留首个同域名条目，不覆盖已有文件。用 AirDrop 将 HTML 存到「文件」，按 Apple 的 [iPhone](https://support.apple.com/en-mn/guide/iphone/iph63846804e/ios) 或 [iPad](https://support.apple.com/en-lamr/guide/ipad/ipadb9c87d5c/ipados) 说明在 Safari 导入时只选择书签。先在隔离测试账户检查文件格式是否接受、文件夹和中文名称是否保留、链接是否保留 HTTPS 与 8443、二次导入是否重复。示例域名仅供结构测试。实际打开自有域名仍须独立的 mTLS 身份和口令。尚未实测系统导入行为。
+
+### 网关启动自检和本地自签限制
+
+签名验证成功仍可能在加载 Python 时失败。没有 Apple Team ID 的自签叶证书即使一致，也不能建立 hardened runtime 所需的同团队关系。优先使用正常签名及默认库验证。使用新锁文件重新构建后，本地签名脚本会在验签后用空输入、隔离环境运行下列自检。仅退出码 0 且输出单行 `DDNSGateway self-test OK` 才通过。
+
+```sh
+"$APP/Contents/Helpers/DDNSGateway.app/Contents/MacOS/DDNSGateway" --self-test
+```
+
+该入口载入 Python、应用、aiohttp 原生解析器、cryptography 与 TLS，不读用户配置或密钥，不启动桌面、不监听。旧版没有这个入口，`--help` 退出码 1 不能用于判断加载成功。正式签名阶段不运行待签应用，请在不含签名凭据的独立验收环境验证。
+
+仅在专用本机自签测试副本复现 dyld 团队不匹配时，本地签名脚本可显式追加 `--local-gateway-compat`。该选项只给网关入口容许加载非同团队库的例外，保持 runtime 和其余组件的库验证，并回读核验权限。它降低该测试网关抵抗动态库替换的能力。只用于可信、目录权限受控的隔离测试，勿放入生产凭据，勿分发或作为正式签名输入。默认关闭，不自动重试，不改变系统信任、Gatekeeper 或 TCC。没有 Developer ID 的本地结果不能证明正式签名可用。
+
+首次手动开启时，选中的单张客户端 CA 公共证书仅在内存中供同域名重试，最长 10 分钟。按系统提示授权后再次点「开启远控」，可复用、更换或取消。就绪、主动停止、取消、换域名或退出会清除重试选择。不会自动重启或为此保留口令。明确勾选登录恢复的凭据仍按上文单独管理。

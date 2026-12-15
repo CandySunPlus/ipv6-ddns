@@ -2,7 +2,7 @@
   "repository": "https://github.com/LewisOrton/tailremote.git",
   "ref": "refs/heads/main",
   "commit": "4535e56e3175387865e29c54324155e3ea98a42e",
-  "tree": "e7bfdbf0e298757129f65510d9f59bcd487ff56b",
+  "tree": "e6073e314312fd06323c699e2fa78fe4dc4a5f3b",
   "previous": null,
   "series": [
     "01-tailrtc.patch",
@@ -11,6 +11,7 @@
     "04-gateway.patch",
     "05-packaging.patch",
     "06-auto-tls.patch",
-    "07-embedded.patch"
+    "07-embedded.patch",
+    "08-gateway-smoke.patch"
   ]
 }

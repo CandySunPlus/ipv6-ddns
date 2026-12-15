@@ -1,0 +1,46 @@
+diff --git a/gateway/embedded.py b/gateway/embedded.py
+index 0b058b3..8e3be45 100644
+--- a/gateway/embedded.py
++++ b/gateway/embedded.py
+@@ -42,6 +42,14 @@ def stop_on_eof():
+
+ if __name__ == "__main__":
+     logging.disable(logging.CRITICAL)
++    if sys.argv[1:] == ["--self-test"]:
++        # Exercise native extensions without opening sockets or reading a profile.
++        import ssl
++        import aiohttp._http_parser
++        import cryptography.hazmat.bindings._rust
++        ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
++        os.write(1, b"DDNSGateway self-test OK\n")
++        sys.exit(0)
+     try:
+         direct.check(sys.argv[1:] == ["--ddns-session"])
+         args = read_session(0)
+diff --git a/gateway/test_embedded.py b/gateway/test_embedded.py
+index 33072f2..45aa000 100644
+--- a/gateway/test_embedded.py
++++ b/gateway/test_embedded.py
+@@ -2,6 +2,7 @@ import json
+ import os
+ import subprocess
+ import tempfile
++import sys
+ import unittest
+ from pathlib import Path
+
+@@ -9,6 +10,14 @@ import embedded
+
+
+ class Pipe(unittest.TestCase):
++    def test_self_test(self):
++        for args, ok in [(["--self-test"], True), (["--self-test", "--ddns-session"], False),
++                         (["--help"], False)]:
++            result = subprocess.run([sys.executable, embedded.__file__, *args],
++                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
++            self.assertEqual(result.returncode == 0, ok)
++            self.assertEqual(result.stdout, b"DDNSGateway self-test OK\n" if ok else b"")
++
+     def test_client_ca_only(self):
+         with tempfile.TemporaryDirectory() as name:
+             root = Path(name)

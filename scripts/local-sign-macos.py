@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import os
+import plistlib
 from pathlib import Path
 import re
 import runpy
@@ -24,11 +25,33 @@ def plan(root):
     yield root, "com.ipv6ddns.app"
 
 
+GATEWAY = "com.ipv6ddns.gateway"
+LOCAL_LIBRARY_EXCEPTION = "com.apple.security.cs.disable-library-validation"
+
+
+def local_entitlements(bid, compat):
+    return {LOCAL_LIBRARY_EXCEPTION: True} if compat and bid == GATEWAY else {}
+
+
+def smoke(binary):
+    # No inherited keychain variables, user settings, session pipe or network.
+    with tempfile.TemporaryDirectory() as d:
+        result = subprocess.run([str(binary), "--self-test"], cwd=d,
+                                env={"PATH": "/usr/bin:/bin", "HOME": d, "TMPDIR": d},
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=20)
+    if result.returncode or result.stdout != b"DDNSGateway self-test OK\n":
+        raise SystemExit("Gateway runtime smoke failed. Do not install this test build.")
+    print("DDNSGateway self-test OK")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--test-keychain", required=True, type=Path)
     parser.add_argument("--test-cert-der", required=True, type=Path)
     parser.add_argument("--sha256", required=True)
+    parser.add_argument("--local-gateway-compat", action="store_true",
+                        help="Local self-signed gateway only: allow libraries without an Apple Team ID. "
+                             "Use only with a reviewed, protected test copy; never distribute.")
     args = parser.parse_args()
     if os.geteuid() == 0 or os.getenv("CI"):
         raise SystemExit("Local non-root test only")
@@ -50,12 +73,19 @@ def main():
     root = work / src.name
     subprocess.run(["ditto", src, root], check=True)
     check("mac", root)
+    if args.local_gateway_compat:
+        print("LOCAL ONLY: gateway library validation exception. Never distribute this copy.")
     for target, bid in plan(root):
         req = f'certificate leaf = H"{identity}"'
         options = []
         if bid:
             req = f'identifier "{bid}" and ' + req
             options = ["--identifier", bid, "-r=designated => " + req]
+        expected = local_entitlements(bid, args.local_gateway_compat)
+        if expected:
+            policy = work / "local-gateway.plist"
+            policy.write_bytes(plistlib.dumps(expected))
+            options.extend(["--entitlements", str(policy)])
         subprocess.run(["codesign", "--force", "--options", "runtime", "--timestamp=none",
                         "--keychain", args.test_keychain.resolve(strict=True), "--sign", identity,
                         *options, target], check=True)
@@ -66,9 +96,13 @@ def main():
             if Path(prefix + "0").read_bytes() != cert:
                 raise SystemExit("Wrong signer")
         if bid:
+            raw = subprocess.check_output(["codesign", "-d", "--entitlements", "-", target])
+            if (plistlib.loads(raw) if raw else {}) != expected:
+                raise SystemExit("Unexpected local test entitlements")
             dr = subprocess.check_output(["codesign", "-dr", "-", target], stderr=subprocess.STDOUT)
             if bid.encode() not in dr or identity.encode() not in dr.upper():
                 raise SystemExit("Unexpected designated requirement")
+    smoke(root / "Contents/Helpers/DDNSGateway.app/Contents/MacOS/DDNSGateway")
     print("Verified local test only. No distribution or Gatekeeper approval:", root)
 
 

@@ -153,6 +153,41 @@ fn valid(s: &Snapshot, domain: &str) -> bool {
         })
 }
 
+// Only a validated public certificate survives a failed manual launch. Never
+// retain the path, session token or bridge secrets in this retry slot.
+struct RetryCa {
+    domain: String,
+    pem: String,
+    since: Instant,
+}
+impl RetryCa {
+    fn new(domain: &str, ca: &str) -> Option<Self> {
+        let raw = ca
+            .trim()
+            .strip_prefix("-----BEGIN CERTIFICATE-----")?
+            .strip_suffix("-----END CERTIFICATE-----")?;
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let body: String = raw.split_ascii_whitespace().collect();
+        let der = STANDARD.decode(&body).ok()?;
+        let (rest, cert) = x509_parser::parse_x509_certificate(&der).ok()?;
+        if !rest.is_empty() || !cert.is_ca() {
+            return None;
+        }
+        Some(Self {
+            domain: domain.into(),
+            pem: ca.into(),
+            since: Instant::now(),
+        })
+    }
+    fn matches(&self, s: &Snapshot) -> bool {
+        self.since.elapsed() < Duration::from_secs(600)
+            && s.settings
+                .as_ref()
+                .is_some_and(|cfg| cfg.auto_tls && cfg.domain == self.domain)
+    }
+}
+thread_local! {static RETRY:RefCell<Option<RetryCa>>=const{RefCell::new(None)};}
+
 thread_local! {
  static SESSION: RefCell<Option<Session>>=const {RefCell::new(None)};
  static LABEL: RefCell<&'static str>=const {RefCell::new("未开启")};
@@ -362,6 +397,11 @@ pub fn state(s: &Snapshot) -> Panel {
         }
         (false, false)
     });
+    RETRY.with_borrow_mut(|slot| {
+        if live || slot.as_ref().is_some_and(|ca| !ca.matches(s)) {
+            *slot = None
+        }
+    });
     RECOVERY.with_borrow(|r| panel(LABEL.with_borrow(|v| *v), running, live, r))
 }
 
@@ -454,6 +494,7 @@ pub fn action(s: &Snapshot, entry: bool) {
     }
     LABEL.set("未开启");
     if SESSION.take().is_some() {
+        RETRY.take();
         return;
     }
     let Some(settings) = s
@@ -475,33 +516,67 @@ pub fn action(s: &Snapshot, entry: bool) {
             .show();
         return;
     }
-    let prompt = format!(
-        "允许持有受信客户端证书和本次口令的人查看及控制当前桌面？\n仅在 {} 对应的已同步 IPv6 上监听 TCP/UDP 8443。不会更改防火墙。\n继续后请选择可信客户端 CA 公共证书。退出应用或停止远控即断开。",
+    let retry = RETRY.take().filter(|ca| ca.matches(s));
+    let mut prompt = format!(
+        "允许持有受信客户端证书和本次口令的人查看及控制当前桌面？\n仅在 {} 对应的已同步 IPv6 上监听 TCP/UDP 8443。不会更改防火墙。\n退出应用或停止远控即断开。",
         settings.domain
     );
-    if dialog()
-        .set_description(prompt)
-        .set_buttons(MessageButtons::OkCancel)
-        .show()
-        != MessageDialogResult::Ok
-    {
-        return;
-    }
-    let Some(path) = FileDialog::new()
-        .add_filter("客户端 CA 公共证书", &["pem", "crt"])
-        .pick_file()
-    else {
-        return;
+    let cached = if retry.is_some() {
+        prompt.push_str(
+            "\n\n使用本次选择的客户端 CA 重试？\n选“是”重试，选“否”更换证书，取消将清除本次选择。",
+        );
+        match dialog()
+            .set_description(prompt)
+            .set_buttons(MessageButtons::YesNoCancel)
+            .show()
+        {
+            MessageDialogResult::Yes => retry,
+            MessageDialogResult::No => None,
+            _ => return,
+        }
+    } else {
+        prompt.push_str("\n继续后请选择可信客户端 CA 公共证书。");
+        if dialog()
+            .set_description(prompt)
+            .set_buttons(MessageButtons::OkCancel)
+            .show()
+            != MessageDialogResult::Ok
+        {
+            return;
+        }
+        None
     };
-    use std::io::Read;
-    let mut ca = String::new();
-    if std::fs::File::open(path)
-        .and_then(|f| f.take(8193).read_to_string(&mut ca))
-        .is_err()
-    {
-        dialog().set_description("无法读取证书。").show();
-        return;
-    }
+    let selection = if let Some(ca) = cached {
+        ca
+    } else {
+        let Some(path) = FileDialog::new()
+            .add_filter("客户端 CA 公共证书", &["pem", "crt"])
+            .pick_file()
+        else {
+            return;
+        };
+        use std::io::Read;
+        let mut ca = String::new();
+        if std::fs::File::open(path)
+            .and_then(|f| f.take(8193).read_to_string(&mut ca))
+            .is_err()
+            || ca.len() > 8192
+        {
+            dialog()
+                .set_description("无法读取证书，或证书超过 8 KiB。")
+                .show();
+            return;
+        }
+        let Some(valid) = RetryCa::new(&settings.domain, &ca) else {
+            dialog()
+                .set_description("请选择一张 PEM 格式的客户端 CA 公共证书，不要附带私钥。")
+                .show();
+            return;
+        };
+        valid
+    };
+    let ca = selection.pem.clone();
+    RETRY.set(Some(selection));
     match Session::start(&host, &gate, &ddns, settings.domain.clone(), ca, None) {
         Ok(session) => SESSION.set(Some(session)),
         Err(message) => {
@@ -641,4 +716,33 @@ pub fn stop_before_uninstall() -> bool {
             .show();
         false
     }
+}
+
+#[cfg(test)]
+#[test]
+fn retry_holds_one_public_ca_for_one_domain_only() {
+    let mut params = rcgen::CertificateParams::new(vec![]).unwrap();
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let pem = params
+        .self_signed(&rcgen::KeyPair::generate().unwrap())
+        .unwrap()
+        .pem();
+    let domain = "host.example.test";
+    let mut ca = RetryCa::new(domain, &pem).unwrap();
+    assert!(RetryCa::new(domain, &format!("{pem}{pem}")).is_none());
+    assert!(RetryCa::new(domain, &format!("{pem}extra")).is_none());
+    let mut s = Snapshot {
+        settings: Some(
+            serde_json::from_value(serde_json::json!({"domain":domain,"auto_tls":true})).unwrap(),
+        ),
+        ..Default::default()
+    };
+    assert!(ca.matches(&s));
+    ca.since = Instant::now() - Duration::from_secs(601);
+    assert!(!ca.matches(&s));
+    ca.since = Instant::now();
+    s.settings.as_mut().unwrap().domain = "changed.example.test".into();
+    RETRY.set(Some(ca));
+    assert!(!state(&s).live);
+    assert!(RETRY.take().is_none());
 }
