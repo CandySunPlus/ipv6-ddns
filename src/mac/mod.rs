@@ -60,6 +60,14 @@ pub fn main() {
         Some("--auto-off-admin") => platform::set_auto(false),
         Some("--uninstall-admin") => platform::uninstall(),
         Some("--uninstall") => platform::elevate(&["--uninstall-admin"]),
+        // Never enter the GUI or read login recovery credentials from a
+        // system daemon, including an accidental root --tray invocation.
+        _ if !crate::embedded::mac_gui_identity(platform::current_uid(), unsafe {
+            libc::geteuid()
+        }) =>
+        {
+            Err("请在普通用户登录后启动桌面应用。".into())
+        }
         _ => ui::launch(args.iter().any(|arg| arg == "--tray")),
     };
     if let Err(message) = result {

@@ -1,6 +1,21 @@
 //! The desktop UI owns both unprivileged processes. No service-side launcher.
 #![cfg_attr(target_os = "linux", allow(dead_code))]
 mod connection;
+
+// A process privilege check only. It cannot prove login or lock state.
+#[cfg(any(target_os = "macos", test))]
+pub fn mac_gui_identity(uid: u32, effective: u32) -> bool {
+    uid != 0 && uid == effective
+}
+
+#[test]
+fn mac_gui_rejects_privileged_launch() {
+    assert!(mac_gui_identity(501, 501));
+    for (real, effective) in [(0, 0), (0, 501), (501, 0), (501, 502)] {
+        assert!(!mac_gui_identity(real, effective));
+    }
+}
+
 use ipv6_ddns::Snapshot;
 #[cfg(any(windows, target_os = "macos"))]
 use std::path::PathBuf;

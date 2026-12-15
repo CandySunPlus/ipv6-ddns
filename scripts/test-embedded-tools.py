@@ -9,6 +9,28 @@ def load(script):
     return runpy.run_path(str(Path(__file__).with_name(script)))
 
 class Tools(unittest.TestCase):
+    def test_mac_launch_domains(self):
+        # Parse production plist templates with synthetic substitutions only.
+        # This never queries the local machine or invokes launchctl.
+        source = (Path(__file__).resolve().parents[1] / "src/mac/platform.rs").read_text()
+        def plist(name, **values):
+            body = source.split("pub fn " + name + "(", 1)[1]
+            xml = body.split('r#"', 1)[1].split('"#', 1)[0]
+            return plistlib.loads(xml.format(**values).encode())
+        tray = plist("tray_plist", TRAY_LABEL="test.tray", tray="/fixture/gui")
+        self.assertEqual(tray["LimitLoadToSessionType"], "Aqua")
+        self.assertEqual(tray["ProgramArguments"], ["/fixture/gui", "--tray"])
+        self.assertNotIn("Sockets", tray)
+        for start in ("true", "false"):
+            daemon = plist("daemon_plist", LABEL="test.ddns", EXECUTABLE="/fixture/service",
+                           run_at_load=start, keep_alive="", uid=501, gid=20, SOCKET="/fixture/socket")
+            self.assertEqual(daemon["ProgramArguments"], ["/fixture/service", "--service"])
+            self.assertEqual(daemon["RunAtLoad"], start == "true")
+            self.assertEqual(set(daemon["Sockets"]), {"Listener"})
+            listener = daemon["Sockets"]["Listener"]
+            self.assertEqual((listener["SockFamily"], listener["SockPathMode"]), ("Unix", 0o600))
+            self.assertNotIn("LoginWindow", str(daemon))
+
     def test_mac_rejects_privileged_staging(self):
         check = load("check-stage.py")["check"]
         with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run") as lipo:
