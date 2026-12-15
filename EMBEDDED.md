@@ -116,4 +116,4 @@ python3 scripts/safari-bookmarks.py devices.html --device 书房 mac.example.tes
 
 锁屏输入评审、打包隔离测试及撤销条件见 [Mac 锁屏输入](MAC-LOCK.md)。
 
-首次登录前与预启动的独立验收边界见 [Mac 启动评审](MAC-LOGINWINDOW.md)。
+首次登录前与预启动暂不开发，范围见 [Mac 启动评审](MAC-LOGINWINDOW.md)。

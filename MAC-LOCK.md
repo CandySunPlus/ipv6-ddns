@@ -1,13 +1,15 @@
 # Mac 已登录后锁屏输入评审
 
-**当前结论：不开放。** 不提供「允许锁屏输入」开关，没有可注册的锁屏助手。桌面远控、登录后自动恢复、DDNS 系统服务保持原有权限。远程能看到画面不能证明可以输入。不要在远控网页中试填真实系统密码。
+**当前结论：仅离线原型。** 不提供「允许锁屏输入」开关，没有可注册的锁屏助手。桌面远控、登录后自动恢复、DDNS 系统服务保持原有权限。远程能看到画面不能证明可以输入。不要在远控网页中试填真实系统密码。
+
+[Swift 离线原型及复现说明](prototypes/lock-input/README.md)覆盖现有网关和上游口令校验、短时窗口以及模拟助手计数。正式构建不包含原型。
 
 ## 为什么不能直接接上上游
 
 基于 [4535e56 的进程与 IPC](https://github.com/LewisOrton/tailremote/blob/4535e56e3175387865e29c54324155e3ea98a42e/macos/Sources/TailRemote/Platform/PrivilegedInputDaemon.swift#L288-L429) 和 [启动配置](https://github.com/LewisOrton/tailremote/blob/4535e56e3175387865e29c54324155e3ea98a42e/macos/Packaging/com.reddawn.tailremote.daemon.plist) 逐项核对。
 
 - 上游以同一可执行文件启动 daemon，RunAtLoad 和 KeepAlive 均开启。接入时用审计令牌及自身指定要求检查进程。调用方提交会话标识和显示器，助手没有把它们独立绑定到前台控制台用户、当前审计会话及获准控制的远端连接。即使签名正确也不能证明本次操作已授权。嵌入版的匿名启动管道也不证明父进程身份。
-- 安全输入可能发生在普通桌面。其开启、关闭都不能证明控制台已锁定。Apple DTS 也明确区分[受保护数据可用性与锁屏](https://developer.apple.com/forums/thread/850327)。未确认有覆盖目标系统和快速用户切换的可靠公开判据。不能把通知、屏保、进程名或私有字典值当成授权。
+- 安全输入可能发生在普通桌面。其开启、关闭都不能证明控制台已锁定。Apple DTS 也明确区分[受保护数据可用性与锁屏](https://developer.apple.com/forums/thread/850327)。Apple Endpoint Security 提供会话锁定与解锁事件，获取资格和连续性限制见原型说明。未确认普通应用有覆盖目标系统和快速用户切换的可靠即时判据。不能把通知、屏保、进程名或私有字典值当成授权。
 - 本地固定自签没有可用于此方案的 Apple 团队信任链。未验证系统是否接受这一身份注册，不能断言所有自签都会被系统拒绝。本项目不允许用它授权高权限组件。Apple Development 可研究受控开发签名，不等于满足发布策略。独立分发采用同团队 [Developer ID Application](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac)、严格运行时、公证和指定要求。网关本地测试例外不得传递给其他进程。
 
 ## 本次可复现的隔离
