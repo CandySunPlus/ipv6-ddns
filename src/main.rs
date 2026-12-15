@@ -1,6 +1,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(any(windows, target_os = "macos", test))]
+mod action_rows;
+#[cfg(any(windows, target_os = "macos", test))]
 mod embedded;
 #[cfg(any(windows, target_os = "macos"))]
 mod resume_vault;

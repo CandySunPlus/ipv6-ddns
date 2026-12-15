@@ -3,6 +3,7 @@ use std::ptr::{null, null_mut};
 use std::sync::mpsc;
 use std::thread;
 
+use crate::action_rows::{WIDTH, WINDOWS as ROWS};
 use ipv6_ddns::{
     AddressPolicy, Credentials, Ipv6Suffix, Phase, Provider, Reply, Request, Settings, Snapshot,
 };
@@ -13,7 +14,9 @@ use windows_sys::Win32::Graphics::Dwm::{
 };
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::SystemServices::{SS_LEFT, SS_RIGHT};
+use windows_sys::Win32::System::SystemServices::{
+    SS_CENTERIMAGE, SS_ENDELLIPSIS, SS_LEFT, SS_RIGHT,
+};
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTimeEx};
 use windows_sys::Win32::UI::Controls::*;
@@ -46,7 +49,6 @@ const ACCENT: u32 = rgb(0, 103, 192);
 const LINE: u32 = rgb(222, 222, 222);
 const SUCCESS: u32 = rgb(15, 114, 59);
 const ERROR: u32 = rgb(171, 42, 50);
-const WIDTH: i32 = 486;
 const HTTPS_ROW: i32 = 22;
 const COMPACT_HEIGHT: i32 = 250;
 
@@ -110,18 +112,18 @@ const WIDGETS: &[(usize, Kind, &str, [i32; 4])] = &[
     (DETAIL, Label, "", [75, 56, 377, 35]),
     (TIMES, Label, "", [75, 92, 377, 17]),
     (HTTPS, Label, "", [75, 112, 377, 20]),
-    (TOGGLE, Button, "展开设置", [16, 125, 108, 32]),
-    (RUN, Primary, "立即运行", [358, 125, 112, 32]),
-    (REMOTE, Button, "开启远控", [342, 196, 112, 32]),
-    (ENTRY, Button, "连接信息", [226, 196, 104, 32]),
+    (TOGGLE, Button, "展开设置", ROWS.toggle),
+    (RUN, Primary, "立即运行", ROWS.run),
+    (REMOTE, Button, "开启远控", ROWS.remote),
+    (ENTRY, Button, "连接信息", ROWS.entry),
     (
         RECOVERY,
         Check,
         crate::embedded::RECOVERY_TITLE,
         [193, 257, 262, 24],
     ),
-    (REMOTE_TITLE, Label, "远程控制", [32, 201, 78, 24]),
-    (REMOTE_STATUS, Label, "", [110, 202, 110, 22]),
+    (REMOTE_TITLE, Label, "远程控制", ROWS.title),
+    (REMOTE_STATUS, Label, "", ROWS.status),
     (RECOVERY_TITLE, Label, "远程控制设置", [32, 257, 148, 24]),
     (RECOVERY_HINT, Label, "", [32, 285, 422, 22]),
     (SETTINGS, Label, "同步设置", [32, 322, 422, 24]),
@@ -446,7 +448,11 @@ impl Ui {
                 Label => (
                     w!("STATIC"),
                     0,
-                    if id == BADGE { SS_RIGHT } else { SS_LEFT },
+                    match id {
+                        BADGE => SS_RIGHT,
+                        REMOTE_TITLE | REMOTE_STATUS => SS_LEFT | SS_CENTERIMAGE | SS_ENDELLIPSIS,
+                        _ => SS_LEFT,
+                    },
                 ),
                 Edit | Secret => (
                     w!("EDIT"),
@@ -536,9 +542,6 @@ impl Ui {
             font("Consolas", 15, false, dpi),
         ];
         for &(id, _, _, [x, mut y, width, height]) in WIDGETS {
-            if matches!(id, TOGGLE | RUN) {
-                y += HTTPS_ROW;
-            }
             if self.provider == Provider::Aliyun && id >= FILTER {
                 y += 44;
             }
@@ -1296,7 +1299,12 @@ impl Ui {
         );
         rounded(
             dc,
-            bounds(16, 186, 470, 236),
+            bounds(
+                ROWS.title[0] - 8,
+                ROWS.remote[1] - 10,
+                ROWS.remote[0] + ROWS.remote[2] + 8,
+                ROWS.remote[1] + ROWS.remote[3] + 8,
+            ),
             scale(9, self.dpi),
             CARD,
             LINE,

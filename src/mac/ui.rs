@@ -25,7 +25,8 @@ use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSTimer};
 
 use super::{Result, error, network, platform, service};
 
-const WIDTH: f64 = 486.0;
+use crate::action_rows::MAC as ROWS;
+const WIDTH: f64 = crate::action_rows::WIDTH as f64;
 const COMPACT_HEIGHT: f64 = 238.0;
 const SETTINGS_HEIGHT: f64 = 675.0;
 
@@ -248,6 +249,7 @@ fn secure_field(
 fn build_widgets(mtm: MainThreadMarker, view: &NSView) -> Widgets {
     let muted = NSColor::secondaryLabelColor();
     let ink = NSColor::labelColor();
+    let frame = |[x, y, w, h]: [i32; 4]| rect(x.into(), y.into(), w.into(), h.into());
     let widgets = Widgets {
         state: label(mtm, "", rect(75.0, 27.0, 250.0, 26.0), 16.0, true, &ink),
         badge: label(
@@ -261,24 +263,10 @@ fn build_widgets(mtm: MainThreadMarker, view: &NSView) -> Widgets {
         detail: label(mtm, "", rect(75.0, 56.0, 377.0, 35.0), 13.0, false, &ink),
         times: label(mtm, "", rect(75.0, 92.0, 377.0, 17.0), 11.0, false, &muted),
         https: label(mtm, "", rect(75.0, 112.0, 377.0, 19.0), 12.0, false, &ink),
-        toggle: button(mtm, "展开设置", rect(16.0, 145.0, 108.0, 32.0)),
-        remote_title: label(
-            mtm,
-            "远程控制",
-            rect(28.0, 194.0, 84.0, 23.0),
-            15.0,
-            true,
-            &ink,
-        ),
-        remote_status: label(
-            mtm,
-            "",
-            rect(112.0, 195.0, 106.0, 22.0),
-            13.0,
-            false,
-            &muted,
-        ),
-        remote: button(mtm, "开启远控", rect(346.0, 188.0, 112.0, 32.0)),
+        toggle: button(mtm, "展开设置", frame(ROWS.toggle)),
+        remote_title: label(mtm, "远程控制", frame(ROWS.title), 15.0, true, &ink),
+        remote_status: label(mtm, "", frame(ROWS.status), 13.0, false, &muted),
+        remote: button(mtm, "开启远控", frame(ROWS.remote)),
         recovery_title: label(
             mtm,
             "远程控制设置",
@@ -287,14 +275,14 @@ fn build_widgets(mtm: MainThreadMarker, view: &NSView) -> Widgets {
             true,
             &ink,
         ),
-        entry: button(mtm, "连接信息", rect(224.0, 188.0, 106.0, 32.0)),
+        entry: button(mtm, "连接信息", frame(ROWS.entry)),
         recovery: checkbox(
             mtm,
             crate::embedded::RECOVERY_TITLE,
             rect(182.0, 236.0, 270.0, 24.0),
         ),
         recovery_hint: label(mtm, "", rect(28.0, 266.0, 430.0, 21.0), 12.0, false, &muted),
-        run: button(mtm, "立即运行", rect(358.0, 145.0, 112.0, 32.0)),
+        run: button(mtm, "立即运行", frame(ROWS.run)),
         settings_title: label(
             mtm,
             "同步设置",
@@ -410,6 +398,10 @@ fn build_widgets(mtm: MainThreadMarker, view: &NSView) -> Widgets {
         uninstall: button(mtm, "卸载服务…", rect(231.0, 596.0, 102.0, 32.0)),
         save: button(mtm, "保存设置", rect(355.0, 596.0, 99.0, 32.0)),
     };
+    widgets.remote_status.setUsesSingleLineMode(true);
+    widgets
+        .remote_status
+        .setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
     if let Some(cell) = widgets.detail.cell() {
         cell.setWraps(true);
         cell.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
@@ -1290,6 +1282,9 @@ impl Controller {
         let snapshot = self.ui().snapshot.clone();
         let panel = crate::embedded::state(&snapshot);
         text(&widgets.remote_status, panel.status);
+        widgets
+            .remote_status
+            .setToolTip(Some(&NSString::from_str(panel.status)));
         title(&widgets.remote, panel.action);
 
         text(&widgets.recovery_hint, panel.recovery_hint);
