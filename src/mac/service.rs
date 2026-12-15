@@ -17,6 +17,7 @@ use super::{Result, error, network};
 
 const LIMIT: usize = 16 * 1024;
 const SOURCE_INTERVAL: Duration = Duration::from_secs(15);
+include!("../tls_worker.rs");
 type Shared = Arc<Mutex<Engine>>;
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -27,6 +28,9 @@ extern "C" fn stop(_signal: libc::c_int) {
 
 #[derive(Default)]
 struct Engine {
+    tls: ipv6_ddns::cert::State,
+    tls_busy: bool,
+    tls_broken: bool,
     config: Option<Config>,
     snapshot: Snapshot,
     due: Option<Instant>,
@@ -57,7 +61,12 @@ impl Engine {
         snapshot.next_run = self
             .due
             .map(|deadline| now() + deadline.saturating_duration_since(Instant::now()).as_secs());
-        Reply { snapshot, error }
+        snapshot.tls_status = self.tls_status();
+        Reply {
+            snapshot,
+            error,
+            tls_pair: None,
+        }
     }
 
     fn reconcile_source(&mut self) {
@@ -205,7 +214,14 @@ fn handle(stream: &mut UnixStream, engine: &Shared, owner: u32) -> Result<()> {
     let data = read_message(stream)?;
     let reply = {
         let mut state = engine.lock().unwrap();
-        let error = match serde_json::from_slice::<Request>(&data) {
+        let req = serde_json::from_slice::<Request>(&data);
+        let export = matches!(&req, Ok(Request::GatewayTls));
+        let public = matches!(&req, Ok(Request::PublicTls));
+        let error = match req {
+            Ok(Request::GatewayTls | Request::PublicTls) => None,
+            Ok(Request::Save { .. }) if state.tls_busy => {
+                Some("证书处理中，请稍后再保存设置。".into())
+            }
             Ok(Request::Status) => None,
             Ok(Request::Run) if state.config.is_none() => Some("请先保存 DDNS 设置。".into()),
             Ok(Request::Run) if state.snapshot.phase == Phase::Running => {
@@ -230,7 +246,7 @@ fn handle(stream: &mut UnixStream, engine: &Shared, owner: u32) -> Result<()> {
             },
             Err(_) => Some("服务无法识别该请求。".into()),
         };
-        state.reply(error)
+        state.tls_reply(error, export, public)
     };
     let data = serde_json::to_vec(&reply).map_err(|_| "无法编码服务响应。".to_string())?;
     write_message(stream, &data)?;
@@ -262,6 +278,10 @@ pub fn run() -> Result<()> {
                 state.snapshot.message = message;
             }
         }
+        match platform::load_tls().and_then(ipv6_ddns::cert::State::restore) {
+            Ok(tls) => state.tls = tls,
+            Err(_) => state.tls_broken = true,
+        }
         state.set_automatic(platform::automatic()?);
     }
     let listener = platform::listener()?;
@@ -273,6 +293,7 @@ pub fn run() -> Result<()> {
             if let Ok(automatic) = platform::automatic() {
                 state.set_automatic(automatic);
             }
+            tick_tls(&engine, &mut state);
             if state.source_due.is_some_and(|due| Instant::now() >= due) {
                 state.reconcile_source();
             }

@@ -71,6 +71,7 @@ impl Default for Draft {
 impl Draft {
     fn settings(&self) -> Result<Settings> {
         Ok(Settings {
+            auto_tls: false,
             domain: self.domain.trim().to_owned(),
             provider: self.provider,
             address: if self.suffix_mode {

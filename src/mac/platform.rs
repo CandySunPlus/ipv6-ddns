@@ -565,3 +565,14 @@ mod tests {
         let _ = fs::remove_file(path);
     }
 }
+const ACME_FILE: &str = "/Library/Application Support/IPv6DDNS/acme.json";
+pub fn load_tls() -> Result<Option<Vec<u8>>> {
+    match fs::read(ACME_FILE) {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err("证书存储不可读".into()),
+    }
+}
+pub fn store_tls(data: &[u8]) -> Result<()> {
+    write_atomic(Path::new(ACME_FILE), data, 0, 0, 0o600)
+}

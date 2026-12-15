@@ -5,6 +5,7 @@ use std::net::Ipv6Addr;
 use serde::{Deserialize, Serialize};
 
 pub mod aliyun;
+pub mod cert;
 pub mod cloudflare;
 mod config;
 pub mod dns;
@@ -149,6 +150,8 @@ pub fn dns_name(name: &str) -> Result<String, &'static str> {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Settings {
+    #[serde(default)]
+    pub auto_tls: bool,
     pub domain: String,
     #[serde(default)]
     pub provider: Provider,
@@ -170,6 +173,8 @@ pub enum Phase {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Snapshot {
+    #[serde(default)]
+    pub tls_status: cert::Status,
     pub settings: Option<Settings>,
     pub automatic: bool,
     pub phase: Phase,
@@ -187,6 +192,10 @@ pub struct Snapshot {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub enum Request {
+    #[cfg(any(windows, target_os = "macos"))]
+    GatewayTls,
+    #[cfg(any(windows, target_os = "macos"))]
+    PublicTls,
     Status,
     Run,
     Save {
@@ -198,6 +207,9 @@ pub enum Request {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Reply {
+    #[cfg(any(windows, target_os = "macos"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_pair: Option<cert::Pair>,
     pub snapshot: Snapshot,
     pub error: Option<String>,
 }

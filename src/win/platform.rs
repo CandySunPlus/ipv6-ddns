@@ -604,3 +604,16 @@ mod tests {
         assert_eq!(crypt(&encrypted, false).unwrap(), bytes);
     }
 }
+pub fn load_tls() -> Result<Option<Vec<u8>>> {
+    Key::open(HKEY_LOCAL_MACHINE, PARAMETERS, KEY_QUERY_VALUE)?
+        .read("Acme", RRF_RT_REG_BINARY)?
+        .map(|b| crypt(&b, false))
+        .transpose()
+}
+pub fn store_tls(data: &[u8]) -> Result<()> {
+    Key::open(HKEY_LOCAL_MACHINE, PARAMETERS, KEY_SET_VALUE)?.set(
+        "Acme",
+        REG_BINARY,
+        &crypt(data, true)?,
+    )
+}

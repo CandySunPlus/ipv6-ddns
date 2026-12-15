@@ -3,6 +3,7 @@
 在仓库根目录运行 `python3 scripts/check-tailremote.py`（Windows 用 `py -3 scripts/check-tailremote.py`）。需要 Python 3.9+ 和 Git。工具在临时裸仓库比较当前锁、上游 main 和最新正式 vX.Y.Z 标签，显示各自 SHA、落后和领先提交数、对照链接以及各补丁是否可用。不会检出或运行候选代码，不会写本地工作树。详见 [升级和回退](upstream-patches/README.md)。
 
 # IPv6 DDNS
+macOS 与 Windows 可选 [自动申请、续签及导出 HTTPS 证书](AUTO-TLS.md)，默认关闭。
 
 面向 Linux、Windows 和 macOS 的 Rust IPv6 DDNS 客户端，支持 **Cloudflare 和阿里云 DNS** 同步单条 AAAA 记录。Linux 使用真实终端 TUI 配置和独立 systemd 服务；Windows 使用服务和托盘窗口；macOS 使用 LaunchDaemon 和菜单栏界面。
 

@@ -1,0 +1,193 @@
+diff --git a/gateway/README.md b/gateway/README.md
+index 158ae60..50f50c9 100644
+--- a/gateway/README.md
++++ b/gateway/README.md
+@@ -26,3 +26,7 @@ gcc -I tailrtc/include gateway/fixture.c /tmp/rtc/libtailrtc.a -lssl -lcrypto -l
+ python3 -m unittest discover -s gateway -v
+ node --test tests/*.test.mjs
+ ```
++
++## 配套 DDNS 自动证书
++
++升级本机 DDNS 服务和客户端，展开设置、启用自动签发、保存，并等到证书有效。启动上述网关时同时省略 `--cert` 和 `--key`，保留 `--client-ca`。不要混用新旧版本。网关用经授权的本机通道按需取证书和私钥。每轮只比对公开链，变更后切换后续 TLS 握手，已建立的连接无需为正常换证重连。凭据通道不可用、禁用签发、证书失效或域名不符会停止自动模式入口。手动指定一对文件仍可用，不自动更新。不要将服务器私钥用作手机身份或客户端 CA。不要记录或重定向内部证书通道的输出。
+diff --git a/gateway/direct.py b/gateway/direct.py
+index ad30815..8d08777 100644
+--- a/gateway/direct.py
++++ b/gateway/direct.py
+@@ -9,6 +9,8 @@ import socket
+ import ssl
+ import sys
+ import time
++import tempfile
++from cryptography.hazmat.primitives import serialization
+ from ipaddress import IPv6Address
+ from pathlib import Path
+
+@@ -36,9 +38,9 @@ def publication(status, now):
+     return host, str(ip), p["expires_at"]
+
+
+-async def current(binary):
++async def read_ddns(binary, command):
+     proc = await asyncio.create_subprocess_exec(
+-        binary, "--remote-status", stdout=asyncio.subprocess.PIPE,
++        binary, command, stdout=asyncio.subprocess.PIPE,
+         stderr=asyncio.subprocess.DEVNULL)
+     try:
+         data, _ = await proc.communicate()
+@@ -47,21 +49,40 @@ async def current(binary):
+             proc.kill()
+             await proc.wait()
+     check(proc.returncode == 0)
+-    host, ip, expiry = publication(json.loads(data), time.time())
++    check(len(data) <= 32768)
++    return json.loads(data)
++
++
++async def current(binary):
++    host, ip, expiry = publication(await read_ddns(binary, "--remote-status"), time.time())
+     rows = await asyncio.get_running_loop().getaddrinfo(
+         host + ".", None, family=socket.AF_INET6, type=socket.SOCK_STREAM)
+     check({str(IPv6Address(row[4][0])) for row in rows} == {ip})
+     return host, ip, expiry
+
+
+-def tls(args, host):
+-    cert = x509.load_pem_x509_certificate(Path(args.cert).read_bytes())
++def tls(args, host, pair=None):
++    chain = Path(args.cert).read_bytes() if pair is None else pair["chain"].encode("ascii")
++    cert = x509.load_pem_x509_certificate(chain)
+     names = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName)
+     check(host in names.value.get_values_for_type(x509.DNSName))
+     check(cert.not_valid_before_utc <= datetime.now(timezone.utc) < cert.not_valid_after_utc)
+     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+-    ctx.load_cert_chain(args.cert, args.key)
++    if pair is None:
++        ctx.load_cert_chain(args.cert, args.key)
++    else:
++        check(len(names.value) == 1)
++        key = serialization.load_pem_private_key(pair["key"].encode("ascii"), None)
++        # SSLContext requires filenames. Only ciphertext touches the filesystem.
++        password = os.urandom(32).hex().encode()
++        encrypted = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
++                                      serialization.BestAvailableEncryption(password))
++        with tempfile.TemporaryDirectory() as directory:
++            pem = Path(directory) / "tls.pem"
++            with pem.open("xb") as f:
++                f.write(encrypted + chain)
++            ctx.load_cert_chain(pem, password=password)
+     ctx.load_verify_locations(cafile=args.client_ca)
+     ctx.verify_mode = ssl.CERT_REQUIRED
+     ctx.num_tickets = 0
+@@ -202,7 +223,19 @@ class Gateway:
+
+ async def serve(args, client, initial):
+     host, ip, expiry = initial
+-    ctx, end = tls(args, host)
++    check(bool(args.cert) == bool(args.key))
++    pair = None if args.cert else await asyncio.wait_for(read_ddns(args.ddns, "--gateway-tls"), 4)
++    ctx, end = tls(args, host, pair)
++    if pair is not None:
++        chain = pair["chain"]
++        del pair
++        active = ctx
++
++        def select(sock, name, context):
++            if name != host or time.time() >= end:
++                return ssl.ALERT_DESCRIPTION_UNRECOGNIZED_NAME
++            sock.context = active
++        ctx.sni_callback = select
+     gate = Gateway(host, ip, args, client)
+     app = web.Application(client_max_size=1024 * 1024)
+     app.router.add_route("*", "/{path:.*}", gate.handle)
+@@ -215,6 +248,14 @@ async def serve(args, client, initial):
+                 async with client.get(gate.backend + "/gateway-ready", allow_redirects=False) as r:
+                     check(r.status == 204)
+                 h, addr, expiry = await current(args.ddns)
++                if not args.cert:
++                    public = await read_ddns(args.ddns, "--gateway-chain")
++                    if public["chain"] != chain:
++                        replacement = await read_ddns(args.ddns, "--gateway-tls")
++                        check(replacement["chain"] == public["chain"])
++                        active, end = tls(args, host, replacement)
++                        chain = replacement["chain"]
++                        del replacement
+                 check((h, addr) == (host, ip) and time.time() < min(expiry, end))
+                 gate.expiry = min(expiry, end)
+                 gate.deadline = time.monotonic() + 7
+@@ -250,7 +291,9 @@ if __name__ == "__main__":
+     logging.disable(logging.CRITICAL)
+     parser = argparse.ArgumentParser()
+     parser.add_argument("--enable", required=True, action="store_true")
+-    for field in ["ddns", "cert", "key", "client-ca"]:
++    parser.add_argument("--cert")
++    parser.add_argument("--key")
++    for field in ["ddns", "client-ca"]:
+         parser.add_argument("--" + field, required=True)
+     for field, default in [("https", 8443), ("udp", 8443), ("backend", 17444)]:
+         parser.add_argument("--" + field, type=int, default=default)
+diff --git a/gateway/test_shutdown.py b/gateway/test_shutdown.py
+index 338cc69..2c1c28b 100644
+--- a/gateway/test_shutdown.py
++++ b/gateway/test_shutdown.py
+@@ -80,3 +80,59 @@ class Shutdown(IsolatedAsyncioTestCase):
+                         pass
+                     with self.assertRaises(ConnectionRefusedError):
+                         await asyncio.open_connection('::1',port)
++
++    async def test_auto_certificate_reloaded_without_restart(self):
++        with tempfile.TemporaryDirectory() as name:
++            root = Path(name)
++            for label in ['one', 'two', 'viewer']:
++                subject = 'viewer' if label == 'viewer' else 'localhost'
++                subprocess.run(['openssl','req','-newkey','rsa:2048','-nodes','-x509',
++                    '-days','1','-subj','/CN='+label,'-addext','subjectAltName=DNS:'+subject,
++                    '-out',label+'.crt','-keyout',label+'.key'],cwd=root,
++                    stderr=subprocess.DEVNULL,check=True)
++
++            async def ready(req):
++                return web.Response(status=204)
++            app = web.Application()
++            app.router.add_get('/gateway-ready', ready)
++            runner = web.AppRunner(app)
++            await runner.setup()
++            self.addAsyncCleanup(runner.cleanup)
++            await web.TCPSite(runner,'127.0.0.1',0).start()
++            with direct.bound('::1', socket.SOCK_STREAM, 0) as s:
++                port = s.getsockname()[1]
++            args = SimpleNamespace(cert=None, key=None, client_ca=root/'viewer.crt',
++                backend=runner.addresses[0][1],https=port,udp=port,ddns='fixture')
++            initial = ('localhost','::1',time.time()+120)
++            version = 'one'
++            async def read(binary, command):
++                self.assertIn(command, ['--gateway-chain', '--gateway-tls'])
++                return dict(chain=(root/(version+'.crt')).read_text(),
++                            key=(root/(version+'.key')).read_text() if command=='--gateway-tls' else '')
++            async with ClientSession() as client:
++                with patch.object(direct,'current',return_value=initial), patch.object(direct,'read_ddns',read):
++                    task = asyncio.create_task(direct.serve(args,client,initial))
++                    try:
++                        for version in ['one','two']:
++                            expected = (root/(version+'.crt')).read_text()
++                            ctx = ssl.create_default_context(cadata=expected)
++                            ctx.load_cert_chain(args.client_ca,root/'viewer.key')
++                            for _ in range(60):
++                                if task.done():
++                                    await task
++                                await asyncio.sleep(.08)
++                                try:
++                                    _, writer = await asyncio.open_connection('::1',port,
++                                        ssl=ctx,server_hostname='localhost')
++                                    break
++                                except (ConnectionRefusedError, ssl.SSLCertVerificationError):
++                                    continue
++                            else:
++                                self.fail('timed out waiting for new leaf')
++                            actual = writer.get_extra_info('ssl_object').getpeercert(binary_form=True)
++                            self.assertEqual(actual,ssl.PEM_cert_to_DER_cert(expected))
++                            writer.close()
++                            await writer.wait_closed()
++                    finally:
++                        task.cancel()
++                        await asyncio.gather(task,return_exceptions=True)

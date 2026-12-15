@@ -71,7 +71,14 @@ const SUFFIX_LABEL: usize = FILTER + 1;
 const SUFFIX: usize = SUFFIX_LABEL + 1;
 const HINT: usize = SUFFIX + 1;
 const PREFER_SOURCE: usize = HINT + 1;
-const AUTO: usize = PREFER_SOURCE + 1;
+const AUTO_TLS: usize = PREFER_SOURCE + 1;
+const TLS_HINT: usize = AUTO_TLS + 1;
+const TLS_STATUS: usize = TLS_HINT + 1;
+const TLS_DATES: usize = TLS_STATUS + 1;
+const VIEW_CERT: usize = TLS_DATES + 1;
+const SAVE_CHAIN: usize = VIEW_CERT + 1;
+const SAVE_KEY: usize = SAVE_CHAIN + 1;
+const AUTO: usize = SAVE_KEY + 1;
 const UNINSTALL: usize = AUTO + 1;
 const SAVE: usize = UNINSTALL + 1;
 const WIDGET_COUNT: usize = SAVE + 1;
@@ -97,44 +104,56 @@ const WIDGETS: &[(usize, Kind, &str, [i32; 4])] = &[
     (TOGGLE, Button, "展开设置", [16, 125, 108, 32]),
     (RUN, Primary, "立即运行", [358, 125, 112, 32]),
     (SETTINGS, Label, "同步设置", [32, 184, 422, 24]),
-    (PROVIDER_LABEL, Label, "DNS 服务商", [32, 217, 422, 20]),
-    (PROVIDER, Combo, "", [32, 238, 422, 180]),
-    (HOST_LABEL, Label, "域名", [32, 283, 422, 20]),
-    (HOST, Edit, "", [32, 304, 422, 32]),
+    (PROVIDER_LABEL, Label, "DNS 服务商", [32, 220, 146, 20]),
+    (PROVIDER, Combo, "", [183, 214, 271, 180]),
+    (HOST_LABEL, Label, "域名", [32, 264, 146, 20]),
+    (HOST, Edit, "", [183, 258, 271, 32]),
     (
         TOKEN_LABEL,
         Label,
         "Cloudflare API Token",
-        [32, 349, 422, 20],
+        [32, 308, 146, 20],
     ),
-    (TOKEN, Secret, "", [32, 370, 422, 32]),
-    (
-        ACCESS_ID_LABEL,
-        Label,
-        "阿里云 AccessKey ID",
-        [32, 349, 422, 20],
-    ),
-    (ACCESS_ID, Edit, "", [32, 370, 422, 32]),
+    (TOKEN, Secret, "", [183, 302, 271, 32]),
+    (ACCESS_ID_LABEL, Label, "AccessKey ID", [32, 308, 146, 20]),
+    (ACCESS_ID, Edit, "", [183, 302, 271, 32]),
     (
         ACCESS_SECRET_LABEL,
         Label,
-        "阿里云 AccessKey Secret",
-        [32, 415, 422, 20],
+        "AccessKey Secret",
+        [32, 352, 146, 20],
     ),
-    (ACCESS_SECRET, Secret, "", [32, 436, 422, 32]),
-    (FILTER, Check, "按 IPv6 后缀筛选", [32, 412, 422, 25]),
-    (SUFFIX_LABEL, Label, "IPv6 后缀", [32, 441, 422, 19]),
-    (SUFFIX, Edit, "", [32, 462, 422, 31]),
-    (HINT, Label, "默认使用稳定的公网 IPv6。", [32, 501, 422, 21]),
+    (ACCESS_SECRET, Secret, "", [183, 346, 271, 32]),
+    (FILTER, Check, "按 IPv6 后缀筛选", [32, 348, 180, 25]),
+    (SUFFIX_LABEL, Label, "IPv6 后缀", [223, 350, 78, 19]),
+    (SUFFIX, Edit, "", [306, 344, 148, 31]),
+    (HINT, Label, "默认使用稳定的公网 IPv6。", [32, 387, 422, 21]),
     (
         PREFER_SOURCE,
         Check,
         "优先使用 DDNS IPv6 作为源地址",
-        [32, 526, 422, 25],
+        [32, 412, 422, 25],
     ),
-    (AUTO, Check, "开机自动更新", [32, 555, 174, 32]),
-    (UNINSTALL, Button, "卸载服务…", [231, 555, 102, 32]),
-    (SAVE, Button, "保存设置", [355, 555, 99, 32]),
+    (
+        AUTO_TLS,
+        Check,
+        "自动签发和续签 HTTPS（同意 Let's Encrypt 条款）",
+        [32, 438, 422, 24],
+    ),
+    (
+        TLS_HINT,
+        Label,
+        "创建并清理 _acme-challenge TXT，证书域名公开可查",
+        [32, 464, 422, 20],
+    ),
+    (TLS_STATUS, Label, "", [32, 486, 422, 20]),
+    (TLS_DATES, Label, "", [32, 508, 422, 20]),
+    (VIEW_CERT, Button, "查看 / 导出证书…", [32, 534, 144, 32]),
+    (SAVE_CHAIN, Button, "导出完整链…", [186, 534, 142, 32]),
+    (SAVE_KEY, Button, "导出私钥…", [338, 534, 116, 32]),
+    (AUTO, Check, "开机自动更新", [32, 576, 174, 32]),
+    (UNINSTALL, Button, "卸载服务…", [231, 576, 102, 32]),
+    (SAVE, Button, "保存设置", [355, 576, 99, 32]),
 ];
 
 #[derive(Clone, Copy)]
@@ -175,6 +194,7 @@ struct Ui {
     initialized: bool,
     expanded: bool,
     filter: bool,
+    auto_tls: bool,
     prefer_source: bool,
     provider: Provider,
     draft_changed: bool,
@@ -215,7 +235,7 @@ fn scale(pixels: i32, dpi: u32) -> i32 {
 }
 
 fn settings_height(provider: Provider) -> i32 {
-    606 + if provider == Provider::Aliyun { 66 } else { 0 }
+    627 + if provider == Provider::Aliyun { 44 } else { 0 }
 }
 
 fn window_size(dpi: u32, expanded: bool, provider: Provider) -> (i32, i32) {
@@ -394,6 +414,7 @@ impl Ui {
             initialized: false,
             expanded: false,
             filter: false,
+            auto_tls: false,
             prefer_source: false,
             provider: Provider::default(),
             draft_changed: false,
@@ -493,12 +514,12 @@ impl Ui {
         ];
         for &(id, _, _, [x, mut y, width, height]) in WIDGETS {
             if self.provider == Provider::Aliyun && id >= FILTER {
-                y += 66;
+                y += 44;
             }
             let font_id = match id {
                 STATE => 1,
                 SETTINGS => 2,
-                TIMES | HINT => 3,
+                TIMES | HINT | TLS_HINT | TLS_STATUS | TLS_DATES => 3,
                 BADGE => 4,
                 SUFFIX => 5,
                 _ => 0,
@@ -696,6 +717,14 @@ impl Ui {
                     }
                 }
             }
+            AUTO_TLS => {
+                self.auto_tls = !self.auto_tls;
+                self.draft_changed = true;
+                self.render();
+            }
+            VIEW_CERT => super::tls_ui::show("server.crt"),
+            SAVE_CHAIN => super::tls_ui::show("fullchain.pem"),
+            SAVE_KEY => super::tls_ui::show("privkey.pem"),
             PREFER_SOURCE => {
                 self.prefer_source = !self.prefer_source;
                 self.draft_changed = true;
@@ -745,6 +774,7 @@ impl Ui {
                         domain,
                         provider: self.provider,
                         address,
+                        auto_tls: self.auto_tls,
                         prefer_ddns_source: self.prefer_source,
                     },
                     credentials,
@@ -879,6 +909,7 @@ impl Ui {
             if !self.draft_changed {
                 if let Some(settings) = &reply.snapshot.settings {
                     self.provider = settings.provider;
+                    self.auto_tls = settings.auto_tls;
                     self.prefer_source = settings.prefer_ddns_source;
                     unsafe {
                         SendMessageW(
@@ -984,6 +1015,8 @@ impl Ui {
             (None, None) => String::new(),
         };
         text(self.widgets[TIMES], &times);
+        text(self.widgets[TLS_STATUS], &self.snapshot.tls_status.message);
+        text(self.widgets[TLS_DATES], &self.snapshot.tls_status.dates());
         let active = !matches!(
             self.pending,
             Some(Work::Install | Work::Uninstall | Work::Automatic(_) | Work::Save | Work::Run)
@@ -1068,6 +1101,7 @@ impl Ui {
                 ACCESS_ID,
                 ACCESS_SECRET,
                 FILTER,
+                AUTO_TLS,
                 PREFER_SOURCE,
             ] {
                 EnableWindow(self.widgets[id], i32::from(active));
@@ -1107,6 +1141,12 @@ impl Ui {
                 0,
             );
             SendMessageW(
+                self.widgets[AUTO_TLS],
+                BM_SETCHECK,
+                usize::from(self.auto_tls),
+                0,
+            );
+            SendMessageW(
                 self.widgets[PREFER_SOURCE],
                 BM_SETCHECK,
                 if self.prefer_source {
@@ -1116,7 +1156,16 @@ impl Ui {
                 } as usize,
                 0,
             );
-            for id in [TOGGLE, RUN, SAVE, UNINSTALL, SUFFIX_LABEL] {
+            for id in [
+                TOGGLE,
+                RUN,
+                SAVE,
+                UNINSTALL,
+                VIEW_CERT,
+                SAVE_CHAIN,
+                SAVE_KEY,
+                SUFFIX_LABEL,
+            ] {
                 InvalidateRect(self.widgets[id], null(), 0);
             }
             InvalidateRect(self.hwnd, null(), 0);
@@ -1166,7 +1215,7 @@ impl Ui {
         let disabled = item.itemState & ODS_DISABLED != 0;
         let pressed = item.itemState & ODS_SELECTED != 0;
         let primary = id == RUN && !disabled;
-        let background = if matches!(id, SAVE | UNINSTALL) {
+        let background = if matches!(id, SAVE | UNINSTALL | VIEW_CERT | SAVE_CHAIN | SAVE_KEY) {
             CARD
         } else {
             PAPER
@@ -1320,7 +1369,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
     if matches!(msg, WM_CTLCOLORSTATIC | WM_CTLCOLORBTN) {
         let id = (unsafe { GetDlgCtrlID(lp as HWND) } as usize).saturating_sub(ID);
         let color = match id {
-            BADGE | DETAIL | TIMES | HINT => MUTED,
+            BADGE | DETAIL | TIMES | HINT | TLS_HINT | TLS_STATUS | TLS_DATES => MUTED,
             SUFFIX_LABEL
                 if unsafe { IsWindowEnabled(GetDlgItem(hwnd, (SUFFIX + ID) as i32)) } == 0 =>
             {
@@ -1351,7 +1400,13 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             }
             WM_PAINT => ui.paint(),
             WM_ERASEBKGND => return Some(1),
-            WM_DRAWITEM if wp >= ID && matches!(wp - ID, TOGGLE | RUN | SAVE | UNINSTALL) => {
+            WM_DRAWITEM
+                if wp >= ID
+                    && matches!(
+                        wp - ID,
+                        TOGGLE | RUN | SAVE | UNINSTALL | VIEW_CERT | SAVE_CHAIN | SAVE_KEY
+                    ) =>
+            {
                 ui.draw_button(unsafe { &*(lp as *const DRAWITEMSTRUCT) });
                 return Some(1);
             }

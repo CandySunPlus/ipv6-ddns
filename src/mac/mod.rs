@@ -1,6 +1,8 @@
 mod network;
 mod platform;
 mod service;
+#[path = "../tls_ui.rs"]
+mod tls_ui;
 mod ui;
 
 use std::fmt::Display;
@@ -14,6 +16,22 @@ fn error(action: &str, err: impl Display) -> String {
 pub fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
+        Some(mode @ ("--gateway-tls" | "--gateway-chain")) => {
+            if !tls_ui::pipe() {
+                std::process::exit(1)
+            }
+            let pair = service::client(if mode == "--gateway-chain" {
+                ipv6_ddns::Request::PublicTls
+            } else {
+                ipv6_ddns::Request::GatewayTls
+            })
+            .ok()
+            .and_then(|r| r.tls_pair);
+            if !pair.is_some_and(|p| serde_json::to_writer(std::io::stdout().lock(), &p).is_ok()) {
+                std::process::exit(1)
+            }
+            return;
+        }
         Some("--remote-status") => (|| -> Result<()> {
             let reply = service::client(ipv6_ddns::Request::Status)?;
             if let Some(message) = reply.error {

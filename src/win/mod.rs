@@ -3,6 +3,8 @@ mod network;
 mod platform;
 mod service;
 mod source_preference;
+#[path = "../tls_ui.rs"]
+mod tls_ui;
 mod ui;
 
 use std::ffi::OsStr;
@@ -49,8 +51,24 @@ fn win_code(code: u32, action: &str) -> Result<()> {
 pub fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
+        Some(mode @ ("--gateway-tls" | "--gateway-chain")) => {
+            if !tls_ui::pipe() {
+                std::process::exit(1)
+            }
+            let pair = service::remote_status(if mode == "--gateway-chain" {
+                ipv6_ddns::Request::PublicTls
+            } else {
+                ipv6_ddns::Request::GatewayTls
+            })
+            .ok()
+            .and_then(|r| r.tls_pair);
+            if !pair.is_some_and(|p| serde_json::to_writer(std::io::stdout().lock(), &p).is_ok()) {
+                std::process::exit(1)
+            }
+            return;
+        }
         Some("--remote-status") => (|| -> Result<()> {
-            let reply = service::remote_status()?;
+            let reply = service::remote_status(ipv6_ddns::Request::Status)?;
             if let Some(message) = reply.error {
                 return Err(message);
             }

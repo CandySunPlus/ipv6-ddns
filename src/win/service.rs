@@ -29,10 +29,14 @@ const PIPE: *const u16 = w!(r"\\.\pipe\IPv6DDNS.v2");
 const CLIENT_ACCESS: u32 = 0x0012_019b;
 const LIMIT: usize = 16 * 1024;
 const SOURCE_INTERVAL: Duration = Duration::from_secs(15);
+include!("../tls_worker.rs");
 type Shared = Arc<Mutex<Engine>>;
 
 #[derive(Default)]
 struct Engine {
+    tls: ipv6_ddns::cert::State,
+    tls_busy: bool,
+    tls_broken: bool,
     config: Option<Config>,
     snapshot: Snapshot,
     due: Option<Instant>,
@@ -63,7 +67,12 @@ impl Engine {
         snapshot.next_run = self
             .due
             .map(|deadline| now() + deadline.saturating_duration_since(Instant::now()).as_secs());
-        Reply { snapshot, error }
+        snapshot.tls_status = self.tls_status();
+        Reply {
+            snapshot,
+            error,
+            tls_pair: None,
+        }
     }
 
     fn reconcile_source(&mut self) {
@@ -243,7 +252,14 @@ fn serve(pipe: Handle, engine: Shared) {
             if let Ok(data) = read_message(pipe.0) {
                 let reply = {
                     let mut state = engine.lock().unwrap();
-                    let error = match serde_json::from_slice::<Request>(&data) {
+                    let req = serde_json::from_slice::<Request>(&data);
+                    let export = matches!(&req, Ok(Request::GatewayTls));
+                    let public = matches!(&req, Ok(Request::PublicTls));
+                    let error = match req {
+                        Ok(Request::GatewayTls | Request::PublicTls) => None,
+                        Ok(Request::Save { .. }) if state.tls_busy => {
+                            Some("证书处理中，请稍后再保存设置。".into())
+                        }
                         Ok(Request::Status) => None,
                         Ok(Request::Run) if state.config.is_none() => {
                             Some("请先保存 DDNS 设置。".into())
@@ -270,7 +286,7 @@ fn serve(pipe: Handle, engine: Shared) {
                         },
                         Err(_) => Some("服务无法识别该请求。".into()),
                     };
-                    state.reply(error)
+                    state.tls_reply(error, export, public)
                 };
                 if let Ok(data) = serde_json::to_vec(&reply)
                     && write_message(pipe.0, &data).is_ok()
@@ -289,7 +305,7 @@ fn serve(pipe: Handle, engine: Shared) {
     }
 }
 
-pub fn remote_status() -> Result<Reply> {
+pub fn remote_status(request: Request) -> Result<Reply> {
     let service = platform::open_service(ServiceAccess::QUERY_STATUS)
         .map_err(|e| error("打开 Windows 服务失败", e))?;
     let status = service
@@ -298,11 +314,7 @@ pub fn remote_status() -> Result<Reply> {
     if status.current_state != ServiceState::Running {
         return Err("服务未运行。".into());
     }
-    exchange(
-        PIPE,
-        status.process_id.ok_or("服务进程不可用。")?,
-        Request::Status,
-    )
+    exchange(PIPE, status.process_id.ok_or("服务进程不可用。")?, request)
 }
 
 pub fn client(request: Request) -> Result<Reply> {
@@ -435,6 +447,10 @@ fn service_main(_arguments: Vec<std::ffi::OsString>) {
                 state.snapshot.message = message;
             }
         }
+        match platform::load_tls().and_then(ipv6_ddns::cert::State::restore) {
+            Ok(tls) => state.tls = tls,
+            Err(_) => state.tls_broken = true,
+        }
         state.set_automatic(platform::automatic(&service)?);
         let engine = Arc::new(Mutex::new(state));
         let shared = Arc::clone(&engine);
@@ -451,6 +467,7 @@ fn service_main(_arguments: Vec<std::ffi::OsString>) {
                 if let Ok(automatic) = platform::automatic(&service) {
                     state.set_automatic(automatic);
                 }
+                tick_tls(&engine, &mut state);
                 if state.source_due.is_some_and(|due| Instant::now() >= due) {
                     state.reconcile_source();
                 }
