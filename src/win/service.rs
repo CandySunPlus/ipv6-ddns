@@ -355,7 +355,7 @@ fn exchange(name: *const u16, expected_pid: u32, request: Request) -> Result<Rep
         }
         thread::sleep(Duration::from_millis(20));
     }
-    serde_json::from_slice(&read_message(pipe.0)?).map_err(|_| "无法读取服务响应。".into())
+    Reply::desktop(&read_message(pipe.0)?)
 }
 
 define_windows_service!(service_entry, service_main);

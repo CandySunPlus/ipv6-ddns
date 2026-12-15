@@ -472,7 +472,10 @@ pub fn uninstall() -> Result<()> {
 }
 
 pub fn elevate(arguments: &[&str]) -> Result<()> {
-    let executable = if arguments.first() == Some(&"--install-admin") || !installed_path().is_file()
+    let executable = if matches!(
+        arguments.first(),
+        Some(&"--install-admin" | &"--upgrade-admin")
+    ) || !installed_path().is_file()
     {
         current_exe()?
     } else {
@@ -624,4 +627,14 @@ pub fn load_tls() -> Result<Option<Vec<u8>>> {
 }
 pub fn store_tls(data: &[u8]) -> Result<()> {
     write_atomic(Path::new(ACME_FILE), data, 0, 0, 0o600)
+}
+
+pub fn upgrade(owner_argument: &str) -> Result<()> {
+    if !is_root() || owner()?.0.to_string() != owner_argument || !installed() {
+        return Err("需由原安装账户授权升级。".into());
+    }
+    crate::upgrade::replace(&current_exe()?, Path::new(EXECUTABLE), bootout, || {
+        bootstrap()?;
+        kickstart()
+    })
 }

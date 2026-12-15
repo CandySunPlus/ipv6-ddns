@@ -92,6 +92,7 @@ pub fn main() {
             }
             return;
         }
+        Some("--upgrade-admin") => platform::upgrade(args.get(1).map_or("", String::as_str)),
         Some("--install-admin") => platform::install(args.get(1).map_or("", String::as_str)),
         Some("--auto-on-admin") => platform::set_auto(true),
         Some("--auto-off-admin") => platform::set_auto(false),

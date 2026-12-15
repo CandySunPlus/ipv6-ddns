@@ -4,6 +4,8 @@
 mod embedded;
 #[cfg(any(windows, target_os = "macos"))]
 mod resume_vault;
+#[cfg(any(windows, target_os = "macos", test))]
+mod upgrade;
 #[cfg(windows)]
 #[path = "win/mod.rs"]
 mod win;

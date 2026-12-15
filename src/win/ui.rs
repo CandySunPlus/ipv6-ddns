@@ -177,6 +177,7 @@ enum Work {
     Save,
     Run,
     Install,
+    Upgrade,
     Uninstall,
     Automatic(bool),
 }
@@ -188,6 +189,7 @@ impl Work {
             Self::Save => "save",
             Self::Run => "run",
             Self::Install => "install",
+            Self::Upgrade => "upgrade",
             Self::Uninstall => "uninstall",
             Self::Automatic(_) => "automatic",
         }
@@ -754,6 +756,11 @@ impl Ui {
                 self.draft_changed = true;
                 self.render();
             }
+            VIEW_CERT if self.snapshot.tls_protocol == ipv6_ddns::TlsProtocol::Legacy => {
+                if crate::upgrade::confirm() {
+                    self.work(Work::Upgrade, None)
+                }
+            }
             VIEW_CERT => super::tls_ui::show("server.crt"),
             SAVE_CHAIN => super::tls_ui::show("fullchain.pem"),
             SAVE_KEY => super::tls_ui::show("privkey.pem"),
@@ -767,6 +774,11 @@ impl Ui {
                         SetFocus(self.widgets[HOST]);
                     }
                 }
+            }
+            SAVE if self.auto_tls
+                && self.snapshot.tls_protocol != ipv6_ddns::TlsProtocol::Current =>
+            {
+                self.reject("请先确认后台已升级，再保存 HTTPS 设置。".into(), AUTO_TLS)
             }
             SAVE => {
                 let domain = match network::domain(&get_text(self.widgets[HOST])) {
@@ -853,6 +865,9 @@ impl Ui {
                 Work::Poll | Work::Save | Work::Run => {
                     service::client(request.unwrap_or(Request::Status)).map(Some)
                 }
+                Work::Upgrade => platform::current_sid()
+                    .and_then(|sid| platform::elevate("--upgrade-admin", Some(&sid)))
+                    .map(|()| None),
                 Work::Install => platform::current_sid()
                     .and_then(|sid| platform::elevate("--install-admin", Some(&sid)))
                     .map(|()| None),
@@ -896,6 +911,7 @@ impl Ui {
                     self.receive_reply(work, reply);
                 }
                 Ok(None) => match work {
+                    Work::Upgrade => self.work(Work::Poll, None),
                     Work::Install => {
                         self.installed = true;
                         if self.expanded {
@@ -930,12 +946,15 @@ impl Ui {
     }
 
     fn receive_reply(&mut self, work: Work, reply: Reply) {
+        self.auto_tls = self
+            .snapshot
+            .tls_draft_after(self.auto_tls, &reply.snapshot);
         if !self.initialized {
             self.initialized = true;
             if !self.draft_changed {
                 if let Some(settings) = &reply.snapshot.settings {
                     self.provider = settings.provider;
-                    self.auto_tls = settings.auto_tls;
+
                     unsafe {
                         SendMessageW(
                             self.widgets[PROVIDER],
@@ -983,7 +1002,7 @@ impl Ui {
         }
         if matches!(
             self.pending,
-            Some(Work::Install | Work::Uninstall | Work::Automatic(_))
+            Some(Work::Install | Work::Upgrade | Work::Uninstall | Work::Automatic(_))
         ) {
             return (
                 "等待管理员授权",
@@ -1056,19 +1075,46 @@ impl Ui {
             }
         }
         text(self.widgets[TIMES], &times);
+        let online = self.installed && self.initialized && self.connection_issue.is_none();
+        let legacy = self.snapshot.tls_protocol == ipv6_ddns::TlsProtocol::Legacy;
+        let current = self.snapshot.tls_protocol == ipv6_ddns::TlsProtocol::Current;
+        text(
+            self.widgets[VIEW_CERT],
+            if legacy && online {
+                "升级后台…"
+            } else {
+                "查看 / 导出证书…"
+            },
+        );
         text(
             self.widgets[HTTPS],
-            &self.snapshot.https_summary(
-                self.installed && self.initialized,
-                ipv6_ddns::cert::now(),
-                |t| format_local(t, true),
-            ),
+            &self
+                .snapshot
+                .desktop_https(online, self.auto_tls, ipv6_ddns::cert::now(), |t| {
+                    format_local(t, true)
+                }),
         );
-        text(self.widgets[TLS_STATUS], &self.snapshot.tls_status.message);
+        text(
+            self.widgets[TLS_STATUS],
+            if legacy && online {
+                "后台需升级，原有 AAAA 同步可以继续使用。"
+            } else if !online {
+                "等待后台状态"
+            } else {
+                &self.snapshot.tls_status.message
+            },
+        );
         text(self.widgets[TLS_DATES], &self.snapshot.tls_status.dates());
         let active = !matches!(
             self.pending,
-            Some(Work::Install | Work::Uninstall | Work::Automatic(_) | Work::Save | Work::Run)
+            Some(
+                Work::Install
+                    | Work::Upgrade
+                    | Work::Uninstall
+                    | Work::Automatic(_)
+                    | Work::Save
+                    | Work::Run
+            )
         );
         let ready = active && self.snapshot.phase != Phase::Running;
         let saved_provider = self
@@ -1161,7 +1207,23 @@ impl Ui {
             );
             EnableWindow(
                 self.widgets[SAVE],
-                i32::from(self.installed && self.initialized && ready),
+                i32::from(online && ready && (current || (legacy && !self.auto_tls))),
+            );
+            EnableWindow(
+                self.widgets[VIEW_CERT],
+                i32::from(online && ready && (current || legacy)),
+            );
+            EnableWindow(
+                self.widgets[SAVE_CHAIN],
+                i32::from(online && ready && current),
+            );
+            EnableWindow(
+                self.widgets[SAVE_KEY],
+                i32::from(online && ready && current),
+            );
+            EnableWindow(
+                self.widgets[AUTO_TLS],
+                i32::from(active && online && current),
             );
             EnableWindow(self.widgets[UNINSTALL], i32::from(self.installed && active));
             EnableWindow(

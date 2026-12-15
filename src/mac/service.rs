@@ -310,7 +310,7 @@ fn exchange(path: &Path, expected_uid: u32, request: Request) -> Result<Reply> {
     let data = serde_json::to_vec(&request).map_err(|_| "无法编码服务请求。")?;
     write_message(&mut stream, &data)?;
     let data = read_message(&mut stream)?;
-    serde_json::from_slice(&data).map_err(|_| "无法读取服务响应。".into())
+    Reply::desktop(&data)
 }
 
 pub fn client(request: Request) -> Result<Reply> {

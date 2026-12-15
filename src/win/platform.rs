@@ -326,7 +326,7 @@ fn current_exe() -> Result<PathBuf> {
 }
 
 pub fn elevate(command: &str, owner: Option<&str>) -> Result<()> {
-    let path = if command == "--install-admin" {
+    let path = if matches!(command, "--install-admin" | "--upgrade-admin") {
         current_exe()?
     } else {
         installed_path()?
@@ -620,5 +620,20 @@ pub fn store_tls(data: &[u8]) -> Result<()> {
         "Acme",
         REG_BINARY,
         &crypt(data, true)?,
+    )
+}
+
+pub fn upgrade(owner: &str) -> Result<()> {
+    if !is_sid(owner) || owner_sid()? != owner {
+        return Err("需由原安装账户授权升级。".into());
+    }
+    let service =
+        open_service(ServiceAccess::STOP | ServiceAccess::START | ServiceAccess::QUERY_STATUS)
+            .map_err(|e| error("打开 Windows 服务失败", e))?;
+    crate::upgrade::replace(
+        &current_exe()?,
+        &installed_path()?,
+        || stop_service(&service),
+        || ensure_running(&service).map(|_| ()),
     )
 }

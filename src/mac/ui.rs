@@ -96,6 +96,7 @@ enum Work {
     Save,
     Run,
     Install,
+    Upgrade,
     Uninstall,
     Automatic(bool),
 }
@@ -637,9 +638,20 @@ define_class!(
             }
         }
 
+        #[unsafe(method(tlsChanged:))]
+        fn tls_changed(&self, _sender: &AnyObject) {
+            self.render();
+        }
         #[unsafe(method(viewCert:))]
         fn view_cert(&self, _sender: &AnyObject) {
-            super::tls_ui::show("server.crt");
+            let legacy = self.ui().snapshot.tls_protocol == ipv6_ddns::TlsProtocol::Legacy;
+            if legacy {
+                if crate::upgrade::confirm() {
+                    self.work(Work::Upgrade, None);
+                }
+            } else {
+                super::tls_ui::show("server.crt");
+            }
         }
 
         #[unsafe(method(saveChain:))]
@@ -685,7 +697,7 @@ define_class!(
                     !matches!(
                         ui.pending,
                         Some(
-                            Work::Install
+                            Work::Install | Work::Upgrade
                                 | Work::Uninstall
                                 | Work::Automatic(_)
                                 | Work::Save
@@ -797,6 +809,11 @@ impl Controller {
     }
 
     fn save(&self) {
+        if self.ui().snapshot.tls_protocol != ipv6_ddns::TlsProtocol::Current
+            && self.ivars().widgets.auto_tls.state() == NSControlStateValueOn
+        {
+            return self.reject("请先确认后台已升级，再保存 HTTPS 设置。".into());
+        }
         let domain = match network::domain(&self.ivars().widgets.host.stringValue().to_string()) {
             Ok(domain) => domain,
             Err(message) => return self.reject(message),
@@ -862,6 +879,10 @@ impl Controller {
                 Work::Poll | Work::Save | Work::Run => {
                     service::client(request.unwrap_or(Request::Status)).map(Some)
                 }
+                Work::Upgrade => {
+                    let uid = platform::current_uid().to_string();
+                    platform::elevate(&["--upgrade-admin", &uid]).map(|()| None)
+                }
                 Work::Install => {
                     let uid = platform::current_uid().to_string();
                     platform::elevate(&["--install-admin", &uid]).map(|()| None)
@@ -902,6 +923,7 @@ impl Controller {
                 self.receive_reply(work, reply);
             }
             Ok(None) => match work {
+                Work::Upgrade => self.work(Work::Poll, None),
                 Work::Install => {
                     self.ui().installed = true;
                     let installed = self.ui().installed;
@@ -933,6 +955,13 @@ impl Controller {
         let widgets = &self.ivars().widgets;
         let previous_provider = selected_provider(widgets);
         let mut ui = self.ui();
+        let draft = widgets.auto_tls.state() == NSControlStateValueOn;
+        let selected = ui.snapshot.tls_draft_after(draft, &reply.snapshot);
+        widgets.auto_tls.setState(if selected {
+            NSControlStateValueOn
+        } else {
+            NSControlStateValueOff
+        });
         if !ui.initialized {
             ui.initialized = true;
             if let Some(settings) = &reply.snapshot.settings {
@@ -945,11 +974,6 @@ impl Controller {
                     ui.filter = true;
                     text(&widgets.suffix, &suffix.to_string());
                 }
-                widgets.auto_tls.setState(if settings.auto_tls {
-                    NSControlStateValueOn
-                } else {
-                    NSControlStateValueOff
-                });
             }
         }
         if let Some(error) = reply.error.clone() {
@@ -988,7 +1012,7 @@ impl Controller {
         }
         if matches!(
             ui.pending,
-            Some(Work::Install | Work::Uninstall | Work::Automatic(_))
+            Some(Work::Install | Work::Upgrade | Work::Uninstall | Work::Automatic(_))
         ) {
             return (
                 "等待管理员授权".into(),
@@ -1063,7 +1087,14 @@ impl Controller {
             let ui = self.ui();
             let active = !matches!(
                 ui.pending,
-                Some(Work::Install | Work::Uninstall | Work::Automatic(_) | Work::Save | Work::Run)
+                Some(
+                    Work::Install
+                        | Work::Upgrade
+                        | Work::Uninstall
+                        | Work::Automatic(_)
+                        | Work::Save
+                        | Work::Run
+                )
             );
             (
                 ui.snapshot.address,
@@ -1208,15 +1239,29 @@ impl Controller {
             },
         );
         let ui = self.ui();
+        let online = installed && initialized && ui.connection_issue.is_none();
+        let legacy = ui.snapshot.tls_protocol == ipv6_ddns::TlsProtocol::Legacy;
+        let current = ui.snapshot.tls_protocol == ipv6_ddns::TlsProtocol::Current;
+        let draft = widgets.auto_tls.state() == NSControlStateValueOn;
         text(
             &widgets.https,
-            &ui.snapshot.https_summary(
-                installed && initialized,
+            &ui.snapshot.desktop_https(
+                online,
+                draft,
                 ipv6_ddns::cert::now(),
                 platform::local_date_time,
             ),
         );
-        text(&widgets.tls_status, &ui.snapshot.tls_status.message);
+        text(
+            &widgets.tls_status,
+            if legacy && online {
+                "后台需升级，原有 AAAA 同步可以继续使用。"
+            } else if !online {
+                "等待后台状态"
+            } else {
+                &ui.snapshot.tls_status.message
+            },
+        );
         text(&widgets.tls_dates, &ui.snapshot.tls_status.dates());
         drop(ui);
         let ready = active && phase != Phase::Running;
@@ -1228,7 +1273,20 @@ impl Controller {
         widgets.secret.setEnabled(editable);
         widgets.filter.setEnabled(editable);
         widgets.suffix.setEnabled(editable && filter);
-        widgets.auto_tls.setEnabled(editable);
+        title(
+            &widgets.view_cert,
+            if legacy && online {
+                "升级后台…"
+            } else {
+                "查看 / 导出证书…"
+            },
+        );
+        widgets
+            .view_cert
+            .setEnabled(online && ready && (current || legacy));
+        widgets.save_chain.setEnabled(online && current && ready);
+        widgets.save_key.setEnabled(online && current && ready);
+        widgets.auto_tls.setEnabled(editable && online && current);
         let snapshot = self.ui().snapshot.clone();
         let panel = crate::embedded::state(&snapshot);
         text(&widgets.remote_status, panel.status);
@@ -1245,7 +1303,9 @@ impl Controller {
             NSControlStateValueOff
         });
         widgets.run.setEnabled(ready && (!installed || initialized));
-        widgets.save.setEnabled(installed && initialized && ready);
+        widgets
+            .save
+            .setEnabled(online && ready && (current || (legacy && !draft)));
         widgets.uninstall.setEnabled(installed && active);
         widgets
             .automatic
@@ -1434,6 +1494,8 @@ fn setup(hidden: bool, lock: File) -> Result<Retained<Controller>> {
         widgets.save.setAction(Some(sel!(saveSettings:)));
         widgets.provider.setTarget(Some(&controller));
         widgets.provider.setAction(Some(sel!(providerChanged:)));
+        widgets.auto_tls.setTarget(Some(&controller));
+        widgets.auto_tls.setAction(Some(sel!(tlsChanged:)));
         widgets.filter.setTarget(Some(&controller));
         widgets.filter.setAction(Some(sel!(filterChanged:)));
         widgets.automatic.setTarget(Some(&controller));

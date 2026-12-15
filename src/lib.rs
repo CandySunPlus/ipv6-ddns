@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 
 pub mod aliyun;
 pub mod cert;
+mod desktop_protocol;
+pub use desktop_protocol::TlsProtocol;
 pub mod cloudflare;
 mod config;
 pub mod dns;
@@ -170,6 +172,8 @@ pub enum Phase {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Snapshot {
+    #[serde(skip)]
+    pub tls_protocol: TlsProtocol,
     #[serde(default)]
     pub tls_status: cert::Status,
     pub settings: Option<Settings>,
