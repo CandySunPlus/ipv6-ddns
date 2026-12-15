@@ -9,6 +9,49 @@ def load(script):
     return runpy.run_path(str(Path(__file__).with_name(script)))
 
 class Tools(unittest.TestCase):
+    def test_mac_rejects_privileged_staging(self):
+        check = load("check-stage.py")["check"]
+        with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run") as lipo:
+            root = Path(tmp)
+            helpers = root / "Contents/Helpers"
+            host = helpers / "TailRemote.app"
+            gateway = helpers / "DDNSGateway.app"
+            for app, exe, bid in [(root, "IPv6-DDNS", "com.ipv6ddns.app"),
+                                  (host, "TailRemote", "com.reddawn.tailremote"),
+                                  (gateway, "DDNSGateway", "com.ipv6ddns.gateway")]:
+                c = app / "Contents"
+                (c / "MacOS").mkdir(parents=True)
+                (c / "MacOS" / exe).write_bytes(b"--ddns-session")
+                (c / "Info.plist").write_bytes(plistlib.dumps(dict(
+                    CFBundleIdentifier=bid, CFBundleExecutable=exe, LSUIElement=True)))
+            web = host / "Contents/Resources/Web"
+            web.mkdir(parents=True)
+            for name in ("index.html", "app.js"):
+                (web / name).write_text("fixture")
+            (gateway / "Contents/Frameworks").mkdir()
+            (gateway / "Contents/Frameworks/test.so").touch()
+            check("mac", root)
+            self.assertTrue(all(call.args[0][0] == "lipo" for call in lipo.call_args_list))
+            for app in (root, host, gateway):
+                library = app / "Contents/Library"
+                library.mkdir()
+                with self.assertRaises(ValueError):
+                    check("mac", root)
+                library.rmdir()
+            exe = host / "Contents/MacOS/TailRemote"
+            for content in [b"--ddns-session /var/run/tailremote/input.sock",
+                            b"--ddns-session com.reddawn.tailremote.daemon.plist"]:
+                exe.write_bytes(content)
+                with self.assertRaises(ValueError):
+                    check("mac", root)
+            exe.write_bytes(b"--ddns-session")
+            plist = root / "Contents/Info.plist"
+            info = plistlib.loads(plist.read_bytes())
+            info["SMPrivilegedExecutables"] = {}
+            plist.write_bytes(plistlib.dumps(info))
+            with self.assertRaises(ValueError):
+                check("mac", root)
+
     def test_codesign_entitlements_require_xml(self):
         read = load("local-sign-macos.py")["read_entitlements"]
         target = Path("Fixture.app")

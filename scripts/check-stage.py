@@ -26,9 +26,15 @@ def check(platform, root):
             c = app / "Contents"
             info = plistlib.loads((c / "Info.plist").read_bytes())
             require((info["CFBundleIdentifier"], info["CFBundleExecutable"]) == (bid, exe), app)
+            # No privileged service in this generation, including the outer app.
+            require(not (c / "Library").exists() and "SMPrivilegedExecutables" not in info, c)
             if app != root:
-                require(info["LSUIElement"] and not (c / "Library").exists(), c)
+                require(info["LSUIElement"], c)
             subprocess.run(["lipo", str(c / "MacOS" / exe), "-verify_arch", system.machine()], check=True)
+        # Catch accidental standalone builds even if packaging stripped the plist.
+        binary = (host / "Contents/MacOS/TailRemote").read_bytes()
+        for marker in (b"/var/run/tailremote/input.sock", b"com.reddawn.tailremote.daemon.plist"):
+            require(marker not in binary, host)
         web = host / "Contents/Resources/Web"
         require(any((gateway / "Contents/Frameworks").rglob("*.so")), gateway)
     elif platform == "win":
