@@ -57,7 +57,7 @@ sudo /usr/local/libexec/ipv6-ddns uninstall  # 停止并移除服务、配置和
 - `alidns:DescribeSubDomainRecords`：读取目标 AAAA。
 - `alidns:AddDomainRecord`、`alidns:UpdateDomainRecord`：新增或修改目标记录；按官方支持的资源粒度限制到目标域名。
 
-不需要删除记录权限。自动查找最长匹配的托管域名，不按最后两段猜测根域名，支持独立托管的子域名。只管理**默认解析线路**的单条 AAAA：缺失时创建，TTL 为 600 秒；已有记录只按需修改地址，保留 TTL。重复、停用、锁定或不完整的记录列表会报错，不会自动删除或启用记录。
+仅同步 AAAA 不需要删除记录权限。自动查找最长匹配的托管域名，不按最后两段猜测根域名，支持独立托管的子域名。只管理**默认解析线路**的单条 AAAA：缺失时创建，TTL 为 600 秒；已有记录只按需修改地址，保留 TTL。重复、停用、锁定或不完整的记录列表会报错，不会自动删除或启用记录。
 
 HTTPS 请求使用 RPC HMAC-SHA1 签名，凭据和签名放在 POST 表单中，不放入 URL；错误不输出密钥或服务端原始报错内容。
 
@@ -70,30 +70,26 @@ HTTPS 请求使用 RPC HMAC-SHA1 签名，凭据和签名放在 POST 表单中�
 
 填写 API Token，授予目标 Zone 的 **Zone → Zone → Read** 和 **Zone → DNS → Edit** 权限。新建记录为仅 DNS、TTL Auto；已有记录保留代理等其它属性，按需更新地址和 TTL。同名多条 AAAA 会报错。
 
+## 桌面版 HTTPS 证书与升级
+
+macOS 和 Windows 可在设置中启用自动签发和续签 HTTPS，默认关闭。使用 Let's Encrypt DNS-01 验证，优先按 ARI 建议续签。可查看证书并分别导出叶证书、完整链和私钥。启用前请阅读[证书说明、TXT 创建和删除权限及导出注意事项](AUTO-TLS.md)。仅更新 AAAA 无需删除记录权限。Linux 继续提供原有 DDNS 功能。
+
+**升级变化**　桌面版已下线「优先使用 DDNS IPv6 作为源地址」。旧开关会被忽略，保存时移除。后台不再调整网卡地址首选期，出站源地址交给系统选择。DDNS 的稳定地址和后缀筛选仍可使用。
+
 ## Windows 安装和使用
 
 1. 打开 `dist/IPv6-DDNS.exe`，点击「安装服务」，在 Windows 授权窗口确认。安装后服务默认随系统启动，当前账户登录后会出现托盘图标。
 2. 点击「展开设置」，选择 Cloudflare 或阿里云 DNS，填写完整域名（例如 `home.example.com`）及对应凭据；权限见上文。
 3. 默认使用手动配置或稳定自动配置的公网 IPv6。要指定地址后缀，勾选「按 IPv6 后缀筛选」，输入末尾的一段或多段十六进制，例如 `::8023` 或 `::abcd:1234`。匹配时忽略大小写和每段的前导零。两种方式都跳过临时地址。
 4. 点击「保存设置」保存配置；「立即运行」始终只使用已保存配置，不会保存未提交的编辑。状态区显示同步结果、最近运行和下次检查时间。Token / Secret 留空只会沿用同一服务商已保存的值。
-5. 若希望 Windows 的出站连接也优先使用 DDNS 地址，勾选「优先使用 DDNS IPv6 作为源地址」并保存。此选项默认关闭，使用服务本次启动后、当前配置最近一次成功同步的 AAAA 地址。若还未同步成功，可点击「立即运行」。
 
 取消勾选「开机自动更新」后，Windows 服务改为按需启动，定时同步停止，「立即运行」仍可使用。更改开机设置需要 Windows 管理员授权。关闭窗口会收进托盘，右键可以退出托盘。
 
 后台每 5 分钟重新读取网卡地址并检查一次，失败后 1 分钟重试。多个地址符合条件时优先使用 Windows IPv6 接口跃点数较低的网卡，同一优先级下优先使用手动配置的地址。
 
-开启源地址优先后，服务每 15 秒检查一次。只要已同步的地址仍是可用的首选地址，服务就将同网卡、同 `/64` 内其他首选公网 IPv6 的首选期设为 0，保留地址及其剩余有效期。这个设置只影响新建且未显式绑定源地址的连接，其他网卡、前缀或 VPN 仍由 Windows 决定。关闭开机自动更新后，正在运行的服务仍会维护源地址优先。取消勾选并保存、目标失效或服务正常停止时，会尝试恢复未被网络刷新覆盖的首选期。
-
 Windows 托盘诊断日志保存在 `%LOCALAPPDATA%\IPv6DDNS\Logs\tray.log`。记录程序启动和退出、窗口和托盘操作、休眠和唤醒通知、后台请求失败或耗时过长、界面响应超时及恢复；运行中每 5 分钟写入一次响应正常的心跳。界面卡住时，独立监测线程会记录当时的处理阶段。日志不记录域名、IPv6、Token、请求内容或异常载荷，单个文件约 1 MiB，保留两份轮转备份（`tray.log.1`、`tray.log.2`）。文件时间使用本机时间。日志用于定位问题，不会自动结束或重启进程。
 
-Windows 修改 IPv6 首选期需要管理员权限，新安装的 DDNS 服务以 LocalSystem 运行。若已安装旧版，先退出旧版托盘，在管理员 PowerShell 中停止服务，再用新版替换 `%ProgramFiles%\IPv6DDNS\IPv6-DDNS.exe`。将服务账户改为 LocalSystem，再启动服务。升级会保留已保存的配置。
-
-```powershell
-Stop-Service IPv6DDNS
-# 将新版 IPv6-DDNS.exe 复制到 Program Files 中的安装目录
-sc.exe config IPv6DDNS obj= LocalSystem
-Start-Service IPv6DDNS
-```
+旧版用户请先退出旧托盘，从新版程序打开设置并选择「升级后台…」。无需卸载服务或更改服务账户。
 
 Cloudflare 与阿里云的记录创建、TTL 和冲突处理见「DNS 服务商与权限」。
 
@@ -106,17 +102,12 @@ Cloudflare 与阿里云的记录创建、TTL 和冲突处理见「DNS 服务商�
 2. 点击「展开设置」，选择 Cloudflare 或阿里云 DNS，填写完整域名（例如 `home.example.com`）及对应凭据；权限见上文。
 3. 默认使用手动配置或稳定自动配置（SLAAC）的公网 IPv6。要指定地址后缀，勾选「按 IPv6 后缀筛选」，输入末尾的一段或多段十六进制，例如 `::8023` 或 `::abcd:1234`。匹配时忽略大小写和每段的前导零。两种方式都跳过临时地址。
 4. 点击「保存设置」保存配置；「立即运行」始终只使用已保存配置，不会保存未提交的编辑。窗口显示同步结果、最近运行和下次检查时间。Token / Secret 留空只会沿用同一服务商已保存的值。
-5. 若希望 Mac 的出站连接也优先使用 DDNS 地址，勾选「优先使用 DDNS IPv6 作为源地址」并保存。它默认关闭；启用后使用当前配置最近一次成功同步的 AAAA 地址。若服务本次启动后还未同步成功，可点击「立即运行」。
 
 后台守护进程由 `com.ipv6ddns.daemon` LaunchDaemon 管理，以 root 身份随系统启动，**不要求用户登录**。菜单栏程序由 `com.ipv6ddns.tray` LaunchAgent 在用户登录后启动；关闭窗口只会隐藏窗口，可从菜单栏重新打开。两者通过 `/var/run/ipv6ddns.sock` 通信，只有安装时使用的用户账户可以访问。
 
 取消勾选「开机自动更新」后，LaunchDaemon 不再随系统启动；打开菜单栏界面或点击「立即运行」时按需启动，定时同步停止。「立即运行」仍可使用。更改开机设置需要系统管理员授权。
 
 后台每 5 分钟重新读取网卡地址并检查一次，失败后 1 分钟重试。多个地址符合条件时优先使用路由度量较低的网卡，同一优先级下优先使用手动配置的地址。两种 DNS 服务商的记录处理与 Windows / Linux 版相同。
-
-源地址优先开启后，守护进程每 15 秒复查。只有当 AAAA 地址仍在本机网卡上、有效且可作为首选地址时，才把同网卡、同 `/64` 内其他首选公网 IPv6 的首选期（preferred lifetime）设为 0，保留地址及其剩余有效期。路由器通告可能重新设定首选期，守护进程会在下一轮重新应用。此开关独立于自动同步：关闭「开机自动更新」不会停用当前运行中的源地址优先。
-
-这会影响本机各应用**新建、未显式绑定源地址**的 IPv6 连接；不会迁移现有连接，也不保证其他网卡、前缀或 VPN 的流量使用该地址。取消勾选并保存、目标不可用，或守护进程正常退出时，会尝试恢复本次进程修改且尚未被网络刷新覆盖的首选期。
 
 安装位置：
 
@@ -127,14 +118,7 @@ Cloudflare 与阿里云的记录创建、TTL 和冲突处理见「DNS 服务商�
 
 ### 从已安装的 macOS 旧版升级
 
-仅替换 `.app` 不会更新已安装的守护进程。先在菜单栏退出旧版托盘（不要卸载），然后在项目目录执行：
-
-```sh
-sudo "dist/IPv6 DDNS.app/Contents/MacOS/IPv6-DDNS" --install-admin "$(id -u)"
-```
-
-再打开新版 `.app`。安装器会清理旧控制通道并重新注册后台服务，不会删除域名或凭据；新界面与后台程序需要一起升级。安装器默认启用开机自动更新，如不需要可在升级后的设置中关闭。
-
+退出旧托盘，打开新版应用，在设置中选择「升级后台…」并按提示授权。只替换应用不会更新已安装的守护进程。后台升级保留服务注册、配置和开机设置。
 
 ## 构建 macOS 版
 
@@ -147,7 +131,7 @@ open "dist/IPv6 DDNS 0.1.0.dmg"
 
 脚本会执行 release 构建、生成 `dist/IPv6 DDNS.app` 并用 ad-hoc 签名，再打包出 `dist/IPv6 DDNS <版本>.dmg`。版本号取自 `assets/macos/Info.plist` 的 `CFBundleShortVersionString`。DMG 里是应用本身和指向 `/Applications` 的快捷方式，拖进去即可安装；只包含构建机架构（Apple Silicon 上为 arm64）。
 
-应用使用 ad-hoc 签名且未公证，拷到其他 Mac 首次打开会被 Gatekeeper 拦截：右键点应用选「打开」，或在「系统设置 → 隐私与安全性」中允许。
+脚本默认生成的应用使用 ad-hoc 签名且未公证，拷到其他 Mac 首次打开会被 Gatekeeper 拦截：右键点应用选「打开」，或在「系统设置 → 隐私与安全性」中允许。
 
 只想要裸可执行文件时：
 
@@ -175,6 +159,20 @@ cargo build --locked --release --target x86_64-pc-windows-gnu
 mkdir -p dist
 cp target/x86_64-pc-windows-gnu/release/ipv6-ddns.exe dist/IPv6-DDNS.exe
 ```
+
+### 在 Windows 打包 x64 安装程序
+
+安装 Rust GNU 工具链、MinGW-w64 和 Inno Setup 6，将编译器加入 PATH。使用 PowerShell 在项目根目录执行以下命令。若资源编译器名为 windres.exe，可先设置 `$env:WINDRES = "windres.exe"`。
+
+```powershell
+cargo test --locked --target x86_64-pc-windows-gnu
+cargo run --locked --target x86_64-pc-windows-gnu --features ui-regression -- --ui-regression
+cargo build --locked --release --target x86_64-pc-windows-gnu
+./scripts/package-windows.ps1
+Get-FileHash ./dist/IPv6-DDNS-2026121609-x64.exe -Algorithm SHA256
+```
+
+安装程序放置桌面应用和快捷方式。后台服务需在应用中安装或升级。打包脚本不执行 Authenticode 签名。
 
 ## 卸载 Windows 版
 

@@ -326,7 +326,7 @@ fn current_exe() -> Result<PathBuf> {
 }
 
 pub fn elevate(command: &str, owner: Option<&str>) -> Result<()> {
-    let path = if command == "--install-admin" {
+    let path = if matches!(command, "--install-admin" | "--upgrade-admin") {
         current_exe()?
     } else {
         installed_path()?
@@ -385,7 +385,6 @@ pub fn install(owner: &str) -> Result<()> {
             executable_path: path.clone(),
             launch_arguments: vec!["--service".into()],
             dependencies: vec![],
-            // Windows requires administrative privileges to change IPv6 lifetimes.
             account_name: None, // LocalSystem
             account_password: None,
         };
@@ -559,13 +558,19 @@ fn stop_service(service: &Service) -> Result<()> {
         service.stop().map_err(|e| error("停止服务失败", e))?;
     }
     let end = Instant::now() + Duration::from_secs(8);
-    while query()?.current_state != ServiceState::Stopped {
+    loop {
+        let status = query()?;
+        if status.current_state == ServiceState::Stopped {
+            if status.exit_code != windows_service::service::ServiceExitCode::NO_ERROR {
+                return Err("服务退出时报告错误，已暂停卸载。请核对旧版退出状态。".into());
+            }
+            return Ok(());
+        }
         if Instant::now() >= end {
             return Err("等待 Windows 服务停止超时。".into());
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Ok(())
 }
 
 pub fn uninstall() -> Result<()> {
@@ -603,4 +608,32 @@ mod tests {
         assert!(!encrypted.windows(bytes.len()).any(|part| part == bytes));
         assert_eq!(crypt(&encrypted, false).unwrap(), bytes);
     }
+}
+pub fn load_tls() -> Result<Option<Vec<u8>>> {
+    Key::open(HKEY_LOCAL_MACHINE, PARAMETERS, KEY_QUERY_VALUE)?
+        .read("Acme", RRF_RT_REG_BINARY)?
+        .map(|b| crypt(&b, false))
+        .transpose()
+}
+pub fn store_tls(data: &[u8]) -> Result<()> {
+    Key::open(HKEY_LOCAL_MACHINE, PARAMETERS, KEY_SET_VALUE)?.set(
+        "Acme",
+        REG_BINARY,
+        &crypt(data, true)?,
+    )
+}
+
+pub fn upgrade(owner: &str) -> Result<()> {
+    if !is_sid(owner) || owner_sid()? != owner {
+        return Err("需由原安装账户授权升级。".into());
+    }
+    let service =
+        open_service(ServiceAccess::STOP | ServiceAccess::START | ServiceAccess::QUERY_STATUS)
+            .map_err(|e| error("打开 Windows 服务失败", e))?;
+    crate::upgrade::replace(
+        &current_exe()?,
+        &installed_path()?,
+        || stop_service(&service),
+        || ensure_running(&service).map(|_| ()),
+    )
 }

@@ -9,11 +9,6 @@ use ipv6_ddns::{AddressKind, Candidate, public_v6};
 
 use super::{Result, error};
 
-#[path = "source_preference.rs"]
-mod source_preference;
-
-pub(super) use source_preference::SourcePreference;
-
 const IN6_IFF_ANYCAST: c_int = 0x0001;
 const IN6_IFF_TENTATIVE: c_int = 0x0002;
 const IN6_IFF_DUPLICATED: c_int = 0x0004;

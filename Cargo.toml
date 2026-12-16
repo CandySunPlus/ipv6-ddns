@@ -4,7 +4,16 @@ version = "0.1.0"
 edition = "2024"
 build = "build.rs"
 
+[features]
+ui-regression = []
+
 [dependencies]
+instant-acme = { version = "=0.8.6", default-features = false, features = ["ring","hyper-rustls","rcgen","x509-parser","time"] }
+tokio = { version = "1", features = ["rt","time","net"] }
+x509-parser = "0.18"
+rustls = { version = "0.23", default-features = false, features = ["ring","std"] }
+webpki-roots = "1"
+rustls-pemfile = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = { version = "2.12", default-features = false, features = ["tls"] }
@@ -31,6 +40,9 @@ objc2-foundation = { version = "0.3", features = [
     "NSObject",
     "NSString",
     "NSTimer",
+    "NSRunLoop",
+    "NSDictionary",
+    "NSData",
 ] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std",
@@ -61,6 +73,10 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSTextField",
     "NSView",
     "NSWindow",
+    "NSTextFieldCell",
+    "NSBitmapImageRep",
+    "NSImageRep",
+    "NSText",
     "objc2-core-foundation",
 ] }
 
@@ -100,3 +116,12 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[target.'cfg(any(windows,target_os="macos"))'.dependencies]
+rfd = {version="0.15", default-features=false}
+
+[dev-dependencies]
+rcgen = {version="0.14", features=["x509-parser"]}
+http="1"
+bytes="1"
+http-body-util="0.1"

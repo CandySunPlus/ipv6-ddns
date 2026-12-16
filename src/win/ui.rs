@@ -25,7 +25,13 @@ use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::w;
 
-use super::{Result, diagnostics, error, last_error, network, platform, service, wide};
+use super::{BUILD, Result, diagnostics, error, last_error, network, platform, service, wide};
+
+#[cfg(feature = "ui-regression")]
+#[path = "ui_regression.rs"]
+mod regression;
+#[cfg(feature = "ui-regression")]
+pub use regression::run_regression;
 
 const CLASS: *const u16 = w!("IPv6DDNS.NativeWindow.1");
 const TRAY: u32 = WM_APP + 1;
@@ -46,16 +52,18 @@ const ACCENT: u32 = rgb(0, 103, 192);
 const LINE: u32 = rgb(222, 222, 222);
 const SUCCESS: u32 = rgb(15, 114, 59);
 const ERROR: u32 = rgb(171, 42, 50);
+const HTTPS_ROW: i32 = 22;
 const WIDTH: i32 = 486;
-const COMPACT_HEIGHT: i32 = 171;
+const COMPACT_HEIGHT: i32 = 195;
 
 const STATE: usize = 0;
 const BADGE: usize = 1;
 const DETAIL: usize = 2;
 const TIMES: usize = 3;
-const TOGGLE: usize = 4;
-const RUN: usize = 5;
-const SETTINGS: usize = 6;
+const HTTPS: usize = 4;
+const TOGGLE: usize = 5;
+const RUN: usize = 6;
+const SETTINGS: usize = 7;
 const PROVIDER_LABEL: usize = SETTINGS + 1;
 const PROVIDER: usize = PROVIDER_LABEL + 1;
 const HOST_LABEL: usize = PROVIDER + 1;
@@ -70,8 +78,14 @@ const FILTER: usize = ACCESS_SECRET + 1;
 const SUFFIX_LABEL: usize = FILTER + 1;
 const SUFFIX: usize = SUFFIX_LABEL + 1;
 const HINT: usize = SUFFIX + 1;
-const PREFER_SOURCE: usize = HINT + 1;
-const AUTO: usize = PREFER_SOURCE + 1;
+const AUTO_TLS: usize = HINT + 1;
+const TLS_HINT: usize = AUTO_TLS + 1;
+const TLS_STATUS: usize = TLS_HINT + 1;
+const TLS_DATES: usize = TLS_STATUS + 1;
+const VIEW_CERT: usize = TLS_DATES + 1;
+const SAVE_CHAIN: usize = VIEW_CERT + 1;
+const SAVE_KEY: usize = SAVE_CHAIN + 1;
+const AUTO: usize = SAVE_KEY + 1;
 const UNINSTALL: usize = AUTO + 1;
 const SAVE: usize = UNINSTALL + 1;
 const WIDGET_COUNT: usize = SAVE + 1;
@@ -94,47 +108,54 @@ const WIDGETS: &[(usize, Kind, &str, [i32; 4])] = &[
     (BADGE, Label, "", [325, 31, 127, 19]),
     (DETAIL, Label, "", [75, 56, 377, 35]),
     (TIMES, Label, "", [75, 92, 377, 17]),
-    (TOGGLE, Button, "展开设置", [16, 125, 108, 32]),
-    (RUN, Primary, "立即运行", [358, 125, 112, 32]),
-    (SETTINGS, Label, "同步设置", [32, 184, 422, 24]),
-    (PROVIDER_LABEL, Label, "DNS 服务商", [32, 217, 422, 20]),
-    (PROVIDER, Combo, "", [32, 238, 422, 180]),
-    (HOST_LABEL, Label, "域名", [32, 283, 422, 20]),
-    (HOST, Edit, "", [32, 304, 422, 32]),
+    (HTTPS, Label, "", [75, 112, 377, 20]),
+    (TOGGLE, Button, "展开设置", [16, 147, 108, 32]),
+    (RUN, Primary, "立即运行", [358, 147, 112, 32]),
+    (SETTINGS, Label, "同步设置", [32, 207, 422, 24]),
+    (PROVIDER_LABEL, Label, "DNS 服务商", [32, 239, 146, 20]),
+    (PROVIDER, Combo, "", [183, 233, 271, 180]),
+    (HOST_LABEL, Label, "域名", [32, 277, 146, 20]),
+    (HOST, Edit, "", [183, 271, 271, 32]),
     (
         TOKEN_LABEL,
         Label,
         "Cloudflare API Token",
-        [32, 349, 422, 20],
+        [32, 315, 146, 20],
     ),
-    (TOKEN, Secret, "", [32, 370, 422, 32]),
-    (
-        ACCESS_ID_LABEL,
-        Label,
-        "阿里云 AccessKey ID",
-        [32, 349, 422, 20],
-    ),
-    (ACCESS_ID, Edit, "", [32, 370, 422, 32]),
+    (TOKEN, Secret, "", [183, 309, 271, 32]),
+    (ACCESS_ID_LABEL, Label, "AccessKey ID", [32, 315, 146, 20]),
+    (ACCESS_ID, Edit, "", [183, 309, 271, 32]),
     (
         ACCESS_SECRET_LABEL,
         Label,
-        "阿里云 AccessKey Secret",
-        [32, 415, 422, 20],
+        "AccessKey Secret",
+        [32, 359, 146, 20],
     ),
-    (ACCESS_SECRET, Secret, "", [32, 436, 422, 32]),
-    (FILTER, Check, "按 IPv6 后缀筛选", [32, 412, 422, 25]),
-    (SUFFIX_LABEL, Label, "IPv6 后缀", [32, 441, 422, 19]),
-    (SUFFIX, Edit, "", [32, 462, 422, 31]),
-    (HINT, Label, "默认使用稳定的公网 IPv6。", [32, 501, 422, 21]),
+    (ACCESS_SECRET, Secret, "", [183, 353, 271, 32]),
+    (FILTER, Check, "按 IPv6 后缀筛选", [32, 349, 180, 25]),
+    (SUFFIX_LABEL, Label, "IPv6 后缀", [223, 351, 78, 19]),
+    (SUFFIX, Edit, "", [306, 345, 148, 31]),
+    (HINT, Label, "默认使用稳定的公网 IPv6。", [32, 381, 422, 21]),
     (
-        PREFER_SOURCE,
+        AUTO_TLS,
         Check,
-        "优先使用 DDNS IPv6 作为源地址",
-        [32, 526, 422, 25],
+        "自动签发和续签 HTTPS（同意 Let's Encrypt 条款）",
+        [32, 406, 422, 24],
     ),
-    (AUTO, Check, "开机自动更新", [32, 555, 174, 32]),
-    (UNINSTALL, Button, "卸载服务…", [231, 555, 102, 32]),
-    (SAVE, Button, "保存设置", [355, 555, 99, 32]),
+    (
+        TLS_HINT,
+        Label,
+        "创建并清理 _acme-challenge TXT，证书域名公开可查",
+        [32, 432, 422, 20],
+    ),
+    (TLS_STATUS, Label, "", [32, 454, 422, 20]),
+    (TLS_DATES, Label, "", [32, 476, 422, 20]),
+    (VIEW_CERT, Button, "查看 / 导出证书…", [32, 500, 144, 32]),
+    (SAVE_CHAIN, Button, "导出完整链…", [186, 500, 142, 32]),
+    (SAVE_KEY, Button, "导出私钥…", [338, 500, 116, 32]),
+    (AUTO, Check, "开机自动更新", [32, 536, 174, 32]),
+    (UNINSTALL, Button, "卸载服务…", [231, 536, 102, 32]),
+    (SAVE, Button, "保存设置", [355, 536, 99, 32]),
 ];
 
 #[derive(Clone, Copy)]
@@ -143,6 +164,7 @@ enum Work {
     Save,
     Run,
     Install,
+    Upgrade,
     Uninstall,
     Automatic(bool),
 }
@@ -154,6 +176,7 @@ impl Work {
             Self::Save => "save",
             Self::Run => "run",
             Self::Install => "install",
+            Self::Upgrade => "upgrade",
             Self::Uninstall => "uninstall",
             Self::Automatic(_) => "automatic",
         }
@@ -175,7 +198,7 @@ struct Ui {
     initialized: bool,
     expanded: bool,
     filter: bool,
-    prefer_source: bool,
+    auto_tls: bool,
     provider: Provider,
     draft_changed: bool,
     pending: Option<Work>,
@@ -185,6 +208,8 @@ struct Ui {
     connection_issue: Option<String>,
     sender: mpsc::Sender<Event>,
     receiver: mpsc::Receiver<Event>,
+    #[cfg(feature = "ui-regression")]
+    fixture: Option<regression::Fixture>,
 }
 
 thread_local! { static UI: RefCell<Option<Ui>> = const { RefCell::new(None) }; }
@@ -215,7 +240,7 @@ fn scale(pixels: i32, dpi: u32) -> i32 {
 }
 
 fn settings_height(provider: Provider) -> i32 {
-    606 + if provider == Provider::Aliyun { 66 } else { 0 }
+    582 + if provider == Provider::Aliyun { 44 } else { 0 }
 }
 
 fn window_size(dpi: u32, expanded: bool, provider: Provider) -> (i32, i32) {
@@ -394,7 +419,7 @@ impl Ui {
             initialized: false,
             expanded: false,
             filter: false,
-            prefer_source: false,
+            auto_tls: false,
             provider: Provider::default(),
             draft_changed: false,
             pending: None,
@@ -404,13 +429,18 @@ impl Ui {
             connection_issue: None,
             sender,
             receiver,
+            #[cfg(feature = "ui-regression")]
+            fixture: None,
         };
         for &(id, kind, title, _) in WIDGETS {
             let (class, ex_style, style) = match kind {
                 Label => (
                     w!("STATIC"),
                     0,
-                    if id == BADGE { SS_RIGHT } else { SS_LEFT },
+                    match id {
+                        BADGE => SS_RIGHT,
+                        _ => SS_LEFT,
+                    },
                 ),
                 Edit | Secret => (
                     w!("EDIT"),
@@ -493,12 +523,12 @@ impl Ui {
         ];
         for &(id, _, _, [x, mut y, width, height]) in WIDGETS {
             if self.provider == Provider::Aliyun && id >= FILTER {
-                y += 66;
+                y += 44;
             }
             let font_id = match id {
                 STATE => 1,
                 SETTINGS => 2,
-                TIMES | HINT => 3,
+                TIMES | HTTPS | HINT | TLS_HINT | TLS_STATUS | TLS_DATES => 3,
                 BADGE => 4,
                 SUFFIX => 5,
                 _ => 0,
@@ -696,11 +726,19 @@ impl Ui {
                     }
                 }
             }
-            PREFER_SOURCE => {
-                self.prefer_source = !self.prefer_source;
+            AUTO_TLS => {
+                self.auto_tls = !self.auto_tls;
                 self.draft_changed = true;
                 self.render();
             }
+            VIEW_CERT if self.snapshot.windows_backend_build < BUILD => {
+                if crate::upgrade::confirm() {
+                    self.work(Work::Upgrade, None)
+                }
+            }
+            VIEW_CERT => self.show_certificate("server.crt"),
+            SAVE_CHAIN => self.show_certificate("fullchain.pem"),
+            SAVE_KEY => self.show_certificate("privkey.pem"),
             RUN if !self.installed => self.work(Work::Install, None),
             RUN => {
                 if self.snapshot.settings.is_some() {
@@ -711,6 +749,11 @@ impl Ui {
                         SetFocus(self.widgets[HOST]);
                     }
                 }
+            }
+            SAVE if self.auto_tls
+                && self.snapshot.tls_protocol != ipv6_ddns::TlsProtocol::Current =>
+            {
+                self.reject("请先确认后台已升级，再保存 HTTPS 设置。".into(), AUTO_TLS)
             }
             SAVE => {
                 let domain = match network::domain(&get_text(self.widgets[HOST])) {
@@ -745,7 +788,7 @@ impl Ui {
                         domain,
                         provider: self.provider,
                         address,
-                        prefer_ddns_source: self.prefer_source,
+                        auto_tls: self.auto_tls,
                     },
                     credentials,
                     run: false,
@@ -760,6 +803,15 @@ impl Ui {
         }
     }
 
+    fn show_certificate(&mut self, name: &'static str) {
+        #[cfg(feature = "ui-regression")]
+        if let Some(fixture) = &mut self.fixture {
+            fixture.exports.push(name);
+            return;
+        }
+        super::tls_ui::show(name);
+    }
+
     fn reject(&mut self, message: String, target: usize) {
         self.notice = Some((true, message));
         unsafe {
@@ -769,6 +821,11 @@ impl Ui {
     }
 
     fn work(&mut self, work: Work, request: Option<Request>) {
+        #[cfg(feature = "ui-regression")]
+        if let Some(fixture) = &mut self.fixture {
+            fixture.request = request;
+            return;
+        }
         if self
             .pending
             .is_some_and(|item| !matches!(item, Work::Poll) || matches!(work, Work::Poll))
@@ -797,6 +854,9 @@ impl Ui {
                 Work::Poll | Work::Save | Work::Run => {
                     service::client(request.unwrap_or(Request::Status)).map(Some)
                 }
+                Work::Upgrade => platform::current_sid()
+                    .and_then(|sid| platform::elevate("--upgrade-admin", Some(&sid)))
+                    .map(|()| None),
                 Work::Install => platform::current_sid()
                     .and_then(|sid| platform::elevate("--install-admin", Some(&sid)))
                     .map(|()| None),
@@ -840,6 +900,7 @@ impl Ui {
                     self.receive_reply(work, reply);
                 }
                 Ok(None) => match work {
+                    Work::Upgrade => self.work(Work::Poll, None),
                     Work::Install => {
                         self.installed = true;
                         if self.expanded {
@@ -874,12 +935,15 @@ impl Ui {
     }
 
     fn receive_reply(&mut self, work: Work, reply: Reply) {
+        self.auto_tls = self
+            .snapshot
+            .tls_draft_after(self.auto_tls, &reply.snapshot);
         if !self.initialized {
             self.initialized = true;
             if !self.draft_changed {
                 if let Some(settings) = &reply.snapshot.settings {
                     self.provider = settings.provider;
-                    self.prefer_source = settings.prefer_ddns_source;
+
                     unsafe {
                         SendMessageW(
                             self.widgets[PROVIDER],
@@ -927,7 +991,7 @@ impl Ui {
         }
         if matches!(
             self.pending,
-            Some(Work::Install | Work::Uninstall | Work::Automatic(_))
+            Some(Work::Install | Work::Upgrade | Work::Uninstall | Work::Automatic(_))
         ) {
             return (
                 "等待管理员授权",
@@ -940,11 +1004,6 @@ impl Ui {
         }
         if !self.initialized {
             return ("正在连接服务", "正在读取本机的 DDNS 状态。", ACCENT);
-        }
-        if self.snapshot.phase != Phase::Failed
-            && let Some(message) = &self.snapshot.source_preference_error
-        {
-            return ("源地址优先设置失败", message, ERROR);
         }
         if let Some((false, message)) = &self.notice {
             return ("已保存", message, SUCCESS);
@@ -984,9 +1043,49 @@ impl Ui {
             (None, None) => String::new(),
         };
         text(self.widgets[TIMES], &times);
+        let online = self.installed && self.initialized && self.connection_issue.is_none();
+        let legacy = self.snapshot.tls_protocol == ipv6_ddns::TlsProtocol::Legacy;
+        let current = self.snapshot.tls_protocol == ipv6_ddns::TlsProtocol::Current;
+        let upgrade = online && (legacy || current) && self.snapshot.windows_backend_build < BUILD;
+        text(
+            self.widgets[VIEW_CERT],
+            if upgrade {
+                "升级后台…"
+            } else {
+                "查看 / 导出证书…"
+            },
+        );
+        text(
+            self.widgets[HTTPS],
+            &self
+                .snapshot
+                .desktop_https(online, self.auto_tls, ipv6_ddns::cert::now(), |t| {
+                    format_local(t, true)
+                }),
+        );
+        text(
+            self.widgets[TLS_STATUS],
+            if legacy && online {
+                "后台需升级，原有 AAAA 同步可以继续使用。"
+            } else if upgrade {
+                "请升级后台以查看或导出证书。"
+            } else if !online {
+                "等待后台状态"
+            } else {
+                &self.snapshot.tls_status.message
+            },
+        );
+        text(self.widgets[TLS_DATES], &self.snapshot.tls_status.dates());
         let active = !matches!(
             self.pending,
-            Some(Work::Install | Work::Uninstall | Work::Automatic(_) | Work::Save | Work::Run)
+            Some(
+                Work::Install
+                    | Work::Upgrade
+                    | Work::Uninstall
+                    | Work::Automatic(_)
+                    | Work::Save
+                    | Work::Run
+            )
         );
         let ready = active && self.snapshot.phase != Phase::Running;
         let saved_provider = self
@@ -1068,7 +1167,7 @@ impl Ui {
                 ACCESS_ID,
                 ACCESS_SECRET,
                 FILTER,
-                PREFER_SOURCE,
+                AUTO_TLS,
             ] {
                 EnableWindow(self.widgets[id], i32::from(active));
             }
@@ -1079,7 +1178,23 @@ impl Ui {
             );
             EnableWindow(
                 self.widgets[SAVE],
-                i32::from(self.installed && self.initialized && ready),
+                i32::from(online && ready && (current || (legacy && !self.auto_tls))),
+            );
+            EnableWindow(
+                self.widgets[VIEW_CERT],
+                i32::from(online && ready && (current || legacy)),
+            );
+            EnableWindow(
+                self.widgets[SAVE_CHAIN],
+                i32::from(online && ready && current && !upgrade),
+            );
+            EnableWindow(
+                self.widgets[SAVE_KEY],
+                i32::from(online && ready && current && !upgrade),
+            );
+            EnableWindow(
+                self.widgets[AUTO_TLS],
+                i32::from(active && online && current),
             );
             EnableWindow(self.widgets[UNINSTALL], i32::from(self.installed && active));
             EnableWindow(
@@ -1107,16 +1222,21 @@ impl Ui {
                 0,
             );
             SendMessageW(
-                self.widgets[PREFER_SOURCE],
+                self.widgets[AUTO_TLS],
                 BM_SETCHECK,
-                if self.prefer_source {
-                    BST_CHECKED
-                } else {
-                    BST_UNCHECKED
-                } as usize,
+                usize::from(self.auto_tls),
                 0,
             );
-            for id in [TOGGLE, RUN, SAVE, UNINSTALL, SUFFIX_LABEL] {
+            for id in [
+                TOGGLE,
+                RUN,
+                SAVE,
+                UNINSTALL,
+                VIEW_CERT,
+                SAVE_CHAIN,
+                SAVE_KEY,
+                SUFFIX_LABEL,
+            ] {
                 InvalidateRect(self.widgets[id], null(), 0);
             }
             InvalidateRect(self.hwnd, null(), 0);
@@ -1135,7 +1255,13 @@ impl Ui {
         unsafe {
             FillRect(dc, &paint.rcPaint, self.brushes[0]);
         }
-        rounded(dc, bounds(16, 16, 470, 114), scale(9, self.dpi), CARD, LINE);
+        rounded(
+            dc,
+            bounds(16, 16, 470, 114 + HTTPS_ROW),
+            scale(9, self.dpi),
+            CARD,
+            LINE,
+        );
         let color = self.state().2;
         let mark = bounds(40, 41, 56, 57);
         rounded(
@@ -1150,7 +1276,7 @@ impl Ui {
         if self.expanded {
             rounded(
                 dc,
-                bounds(16, 170, 470, settings_height(self.provider) - 9),
+                bounds(16, COMPACT_HEIGHT, 470, settings_height(self.provider) - 9),
                 scale(9, self.dpi),
                 CARD,
                 LINE,
@@ -1166,7 +1292,7 @@ impl Ui {
         let disabled = item.itemState & ODS_DISABLED != 0;
         let pressed = item.itemState & ODS_SELECTED != 0;
         let primary = id == RUN && !disabled;
-        let background = if matches!(id, SAVE | UNINSTALL) {
+        let background = if matches!(id, SAVE | UNINSTALL | VIEW_CERT | SAVE_CHAIN | SAVE_KEY) {
             CARD
         } else {
             PAPER
@@ -1255,7 +1381,15 @@ impl Drop for Ui {
 }
 
 fn local_time(unix: u64) -> String {
-    let ticks = (unix + 11_644_473_600) * 10_000_000;
+    format_local(unix, false)
+}
+fn format_local(unix: u64, date: bool) -> String {
+    let Some(ticks) = unix
+        .checked_add(11_644_473_600)
+        .and_then(|t| t.checked_mul(10_000_000))
+    else {
+        return "—".into();
+    };
     let time = FILETIME {
         dwLowDateTime: ticks as u32,
         dwHighDateTime: (ticks >> 32) as u32,
@@ -1267,7 +1401,12 @@ fn local_time(unix: u64) -> String {
     {
         return "—".into();
     }
-    format!("{:02}:{:02}", local.wHour, local.wMinute)
+    let clock = format!("{:02}:{:02}", local.wHour, local.wMinute);
+    if date {
+        format!("{:02}-{:02} {clock}", local.wMonth, local.wDay)
+    } else {
+        clock
+    }
 }
 
 unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -1320,7 +1459,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
     if matches!(msg, WM_CTLCOLORSTATIC | WM_CTLCOLORBTN) {
         let id = (unsafe { GetDlgCtrlID(lp as HWND) } as usize).saturating_sub(ID);
         let color = match id {
-            BADGE | DETAIL | TIMES | HINT => MUTED,
+            BADGE | DETAIL | TIMES | HINT | TLS_HINT | TLS_STATUS | TLS_DATES => MUTED,
             SUFFIX_LABEL
                 if unsafe { IsWindowEnabled(GetDlgItem(hwnd, (SUFFIX + ID) as i32)) } == 0 =>
             {
@@ -1351,7 +1490,13 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             }
             WM_PAINT => ui.paint(),
             WM_ERASEBKGND => return Some(1),
-            WM_DRAWITEM if wp >= ID && matches!(wp - ID, TOGGLE | RUN | SAVE | UNINSTALL) => {
+            WM_DRAWITEM
+                if wp >= ID
+                    && matches!(
+                        wp - ID,
+                        TOGGLE | RUN | SAVE | UNINSTALL | VIEW_CERT | SAVE_CHAIN | SAVE_KEY
+                    ) =>
+            {
                 ui.draw_button(unsafe { &*(lp as *const DRAWITEMSTRUCT) });
                 return Some(1);
             }
@@ -1433,60 +1578,9 @@ fn launch_inner(hidden: bool) -> Result<()> {
         "process.start version={} hidden={hidden}",
         env!("CARGO_PKG_VERSION")
     ));
-    let instance = unsafe { GetModuleHandleW(null()) };
-    let icon = unsafe { LoadIconW(instance, 101usize as *const u16) };
-    let icon = if icon.is_null() {
-        unsafe { LoadIconW(null_mut(), IDI_APPLICATION) }
-    } else {
-        icon
-    };
-    let wc = WNDCLASSW {
-        lpfnWndProc: Some(window),
-        hInstance: instance,
-        lpszClassName: CLASS,
-        hIcon: icon,
-        hCursor: unsafe { LoadCursorW(null_mut(), IDC_ARROW) },
-        ..Default::default()
-    };
-    if unsafe { RegisterClassW(&wc) } == 0 {
-        return Err(last_error("注册窗口失败"));
-    }
-    let (width, height) = window_size(
-        unsafe { GetDpiForSystem() }.max(96),
-        false,
-        Provider::default(),
-    );
-    let hwnd = unsafe {
-        CreateWindowExW(
-            0,
-            CLASS,
-            w!("IPv6 DDNS"),
-            STYLE,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            width,
-            height,
-            null_mut(),
-            null_mut(),
-            instance,
-            null(),
-        )
-    };
-    if hwnd.is_null() {
-        return Err(last_error("创建主窗口失败"));
-    }
+    let (hwnd, instance, icon) = create_main_window(CLASS)?;
     let _watchdog = diagnostics::Watchdog::start(hwnd);
     diagnostics::record("window.created watchdog_started=true");
-    for (attribute, color) in [(DWMWA_CAPTION_COLOR, PAPER), (DWMWA_TEXT_COLOR, INK)] {
-        unsafe {
-            DwmSetWindowAttribute(
-                hwnd,
-                attribute as u32,
-                (&raw const color).cast(),
-                size_of::<u32>() as u32,
-            );
-        }
-    }
     let installed = match platform::open_service(ServiceAccess::QUERY_STATUS) {
         Ok(_) => true,
         Err(windows_service::Error::Winapi(e))
@@ -1505,7 +1599,66 @@ fn launch_inner(hidden: bool) -> Result<()> {
             PostMessageW(hwnd, SHOW, 0, 0);
         }
     }
+    message_loop(hwnd)
+}
 
+fn create_main_window(class: *const u16) -> Result<(HWND, HINSTANCE, HICON)> {
+    let instance = unsafe { GetModuleHandleW(null()) };
+    let icon = unsafe { LoadIconW(instance, 101usize as *const u16) };
+    let icon = if icon.is_null() {
+        unsafe { LoadIconW(null_mut(), IDI_APPLICATION) }
+    } else {
+        icon
+    };
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(window),
+        hInstance: instance,
+        lpszClassName: class,
+        hIcon: icon,
+        hCursor: unsafe { LoadCursorW(null_mut(), IDC_ARROW) },
+        ..Default::default()
+    };
+    if unsafe { RegisterClassW(&wc) } == 0 {
+        return Err(last_error("注册窗口失败"));
+    }
+    let (width, height) = window_size(
+        unsafe { GetDpiForSystem() }.max(96),
+        false,
+        Provider::default(),
+    );
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            class,
+            w!("IPv6 DDNS"),
+            STYLE,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            width,
+            height,
+            null_mut(),
+            null_mut(),
+            instance,
+            null(),
+        )
+    };
+    if hwnd.is_null() {
+        return Err(last_error("创建主窗口失败"));
+    }
+    for (attribute, color) in [(DWMWA_CAPTION_COLOR, PAPER), (DWMWA_TEXT_COLOR, INK)] {
+        unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                attribute as u32,
+                (&raw const color).cast(),
+                size_of::<u32>() as u32,
+            );
+        }
+    }
+    Ok((hwnd, instance, icon))
+}
+
+fn message_loop(hwnd: HWND) -> Result<()> {
     let mut msg = MSG::default();
     loop {
         let count = unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) };

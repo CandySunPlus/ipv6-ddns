@@ -274,8 +274,40 @@ fn launchctl_message(output: &std::process::Output) -> String {
     }
 }
 
-fn bootout() {
-    let _ = launchctl(&["bootout", &format!("system/{LABEL}")]);
+fn bootout() -> Result<()> {
+    let job = format!("system/{LABEL}");
+    let print = || launchctl(&["print", &job]);
+    let initial = print()?;
+    if !initial.status.success() {
+        // launchctl reports ESRCH or XPC_ERROR_SERVICE_NOT_FOUND for an unloaded label.
+        if matches!(initial.status.code(), Some(libc::ESRCH | 113)) {
+            return Ok(());
+        }
+        return Err(error("检查旧版后台服务失败", launchctl_message(&initial)));
+    }
+    super::shutdown::stop_loaded(
+        &String::from_utf8_lossy(&initial.stdout),
+        || {
+            if launchctl_ok(&["kill", "SIGTERM", &job])? {
+                Ok(())
+            } else {
+                Err("无法正常停止旧版后台服务。".into())
+            }
+        },
+        || {
+            std::thread::sleep(Duration::from_millis(100));
+            let status = print()?;
+            if !status.status.success() {
+                return Err("无法读取旧版后台服务退出状态。".into());
+            }
+            Ok(String::from_utf8_lossy(&status.stdout).into_owned())
+        },
+    )?;
+    let output = launchctl(&["bootout", &job])?;
+    if !output.status.success() {
+        return Err(error("注销后台服务失败", launchctl_message(&output)));
+    }
+    Ok(())
 }
 
 fn bootstrap() -> Result<()> {
@@ -351,7 +383,7 @@ pub fn install(owner_argument: &str) -> Result<()> {
     let source = current_exe()?;
     let copied = source.as_path() != Path::new(EXECUTABLE);
     let previous = owner().ok();
-    bootout();
+    bootout()?;
     let _ = fs::remove_file(SOCKET);
 
     let result = (|| {
@@ -400,7 +432,7 @@ pub fn install(owner_argument: &str) -> Result<()> {
         if copied {
             let _ = fs::remove_file(EXECUTABLE);
         }
-        bootout();
+        let _ = bootout();
     }
     result
 }
@@ -418,7 +450,7 @@ pub fn uninstall() -> Result<()> {
         return Err("需要管理员权限。".into());
     }
     let owner = owner().ok();
-    bootout();
+    bootout()?;
     let _ = fs::remove_file(SOCKET);
     remove(Path::new(PLIST))?;
     remove(Path::new(EXECUTABLE))?;
@@ -434,7 +466,10 @@ pub fn uninstall() -> Result<()> {
 }
 
 pub fn elevate(arguments: &[&str]) -> Result<()> {
-    let executable = if arguments.first() == Some(&"--install-admin") || !installed_path().is_file()
+    let executable = if matches!(
+        arguments.first(),
+        Some(&"--install-admin" | &"--upgrade-admin")
+    ) || !installed_path().is_file()
     {
         current_exe()?
     } else {
@@ -516,12 +551,23 @@ pub fn listener() -> Result<UnixListener> {
 }
 
 pub fn local_time(unix: u64) -> String {
+    format_local(unix, false)
+}
+pub fn local_date_time(unix: u64) -> String {
+    format_local(unix, true)
+}
+fn format_local(unix: u64, date: bool) -> String {
     let mut time: libc::tm = unsafe { std::mem::zeroed() };
     let seconds = unix as libc::time_t;
     if unsafe { libc::localtime_r(&seconds, &mut time) }.is_null() {
         return "—".into();
     }
-    format!("{:02}:{:02}", time.tm_hour, time.tm_min)
+    let clock = format!("{:02}:{:02}", time.tm_hour, time.tm_min);
+    if date {
+        format!("{:02}-{:02} {clock}", time.tm_mon + 1, time.tm_mday)
+    } else {
+        clock
+    }
 }
 
 #[cfg(test)]
@@ -564,4 +610,25 @@ mod tests {
         assert!(output.status.success(), "{:?}", output);
         let _ = fs::remove_file(path);
     }
+}
+const ACME_FILE: &str = "/Library/Application Support/IPv6DDNS/acme.json";
+pub fn load_tls() -> Result<Option<Vec<u8>>> {
+    match fs::read(ACME_FILE) {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err("证书存储不可读".into()),
+    }
+}
+pub fn store_tls(data: &[u8]) -> Result<()> {
+    write_atomic(Path::new(ACME_FILE), data, 0, 0, 0o600)
+}
+
+pub fn upgrade(owner_argument: &str) -> Result<()> {
+    if !is_root() || owner()?.0.to_string() != owner_argument || !installed() {
+        return Err("需由原安装账户授权升级。".into());
+    }
+    crate::upgrade::replace(&current_exe()?, Path::new(EXECUTABLE), bootout, || {
+        bootstrap()?;
+        kickstart()
+    })
 }

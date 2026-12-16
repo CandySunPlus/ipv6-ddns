@@ -1,4 +1,3 @@
-use std::net::Ipv6Addr;
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -21,24 +20,23 @@ use windows_sys::Win32::System::Pipes::*;
 use windows_sys::w;
 
 use super::platform::{self, Handle};
-use super::source_preference::SourcePreference;
-use super::{NAME, Result, error, last_error, network};
+use super::{BUILD, NAME, Result, error, last_error, network};
 
 const PIPE: *const u16 = w!(r"\\.\pipe\IPv6DDNS.v2");
 // File read/write permissions without FILE_CREATE_PIPE_INSTANCE (FILE_APPEND_DATA).
 const CLIENT_ACCESS: u32 = 0x0012_019b;
 const LIMIT: usize = 16 * 1024;
-const SOURCE_INTERVAL: Duration = Duration::from_secs(15);
+include!("../tls_worker.rs");
 type Shared = Arc<Mutex<Engine>>;
 
 #[derive(Default)]
 struct Engine {
+    tls: ipv6_ddns::cert::State,
+    tls_busy: bool,
+    tls_broken: bool,
     config: Option<Config>,
     snapshot: Snapshot,
     due: Option<Instant>,
-    published: Option<Ipv6Addr>,
-    source: SourcePreference,
-    source_due: Option<Instant>,
 }
 
 fn now() -> u64 {
@@ -63,19 +61,13 @@ impl Engine {
         snapshot.next_run = self
             .due
             .map(|deadline| now() + deadline.saturating_duration_since(Instant::now()).as_secs());
-        Reply { snapshot, error }
-    }
-
-    fn reconcile_source(&mut self) {
-        let target = self.published.filter(|_| {
-            self.config
-                .as_ref()
-                .is_some_and(|config| config.settings.prefer_ddns_source)
-        });
-        let result = self.source.reconcile(target);
-        self.source_due =
-            (target.is_some() || result.is_err()).then(|| Instant::now() + SOURCE_INTERVAL);
-        self.snapshot.source_preference_error = result.err();
+        snapshot.tls_status = self.tls_status();
+        snapshot.windows_backend_build = BUILD;
+        Reply {
+            snapshot,
+            error,
+            tls_pair: None,
+        }
     }
 
     fn save(&mut self, settings: Settings, credentials: Credentials) -> Result<()> {
@@ -87,24 +79,15 @@ impl Engine {
         if self.config.as_ref() == Some(&config) {
             return Ok(());
         }
-        let only_source_changed = self.config.as_ref().is_some_and(|old| {
+        // Changing certificate automation alone does not invalidate a confirmed AAAA.
+        let same_ddns = self.config.as_ref().is_some_and(|old| {
             old.settings.domain == config.settings.domain
                 && old.settings.provider == config.settings.provider
                 && old.settings.address == config.settings.address
                 && old.credentials == config.credentials
         });
-        let enabled = config.settings.prefer_ddns_source;
         self.config = Some(config);
-        if only_source_changed && enabled {
-            self.source_due = Some(Instant::now());
-            return Ok(());
-        }
-        if !only_source_changed {
-            self.published = None;
-        }
-        // Restore before a run can select candidates under the new settings.
-        self.reconcile_source();
-        if only_source_changed {
+        if same_ddns {
             return Ok(());
         }
         self.snapshot.phase = Phase::Idle;
@@ -139,10 +122,6 @@ fn start_update(engine: &Shared, state: &mut Engine) {
         let mut state = engine.lock().unwrap();
         state.snapshot.address = address;
         state.snapshot.last_run = Some(now());
-        if outcome.is_ok() {
-            state.published = address;
-            state.source_due = Some(Instant::now());
-        }
         let (phase, message, seconds) = match outcome {
             Ok(message) => (Phase::Success, message.to_owned(), INTERVAL),
             Err(message) => (Phase::Failed, message, RETRY),
@@ -231,7 +210,14 @@ fn serve(pipe: Handle, engine: Shared) {
             if let Ok(data) = read_message(pipe.0) {
                 let reply = {
                     let mut state = engine.lock().unwrap();
-                    let error = match serde_json::from_slice::<Request>(&data) {
+                    let req = serde_json::from_slice::<Request>(&data);
+                    let export = matches!(&req, Ok(Request::CertificateKey));
+                    let public = matches!(&req, Ok(Request::PublicTls));
+                    let error = match req {
+                        Ok(Request::CertificateKey | Request::PublicTls) => None,
+                        Ok(Request::Save { .. }) if state.tls_busy => {
+                            Some("证书处理中，请稍后再保存设置。".into())
+                        }
                         Ok(Request::Status) => None,
                         Ok(Request::Run) if state.config.is_none() => {
                             Some("请先保存 DDNS 设置。".into())
@@ -258,7 +244,7 @@ fn serve(pipe: Handle, engine: Shared) {
                         },
                         Err(_) => Some("服务无法识别该请求。".into()),
                     };
-                    state.reply(error)
+                    state.tls_reply(error, export, public)
                 };
                 if let Ok(data) = serde_json::to_vec(&reply)
                     && write_message(pipe.0, &data).is_ok()
@@ -346,7 +332,7 @@ fn exchange(name: *const u16, expected_pid: u32, request: Request) -> Result<Rep
         }
         thread::sleep(Duration::from_millis(20));
     }
-    serde_json::from_slice(&read_message(pipe.0)?).map_err(|_| "无法读取服务响应。".into())
+    Reply::desktop(&read_message(pipe.0)?)
 }
 
 define_windows_service!(service_entry, service_main);
@@ -407,6 +393,10 @@ fn service_main(_arguments: Vec<std::ffi::OsString>) {
                 state.snapshot.message = message;
             }
         }
+        match platform::load_tls().and_then(ipv6_ddns::cert::State::restore) {
+            Ok(tls) => state.tls = tls,
+            Err(_) => state.tls_broken = true,
+        }
         state.set_automatic(platform::automatic(&service)?);
         let engine = Arc::new(Mutex::new(state));
         let shared = Arc::clone(&engine);
@@ -423,9 +413,7 @@ fn service_main(_arguments: Vec<std::ffi::OsString>) {
                 if let Ok(automatic) = platform::automatic(&service) {
                     state.set_automatic(automatic);
                 }
-                if state.source_due.is_some_and(|due| Instant::now() >= due) {
-                    state.reconcile_source();
-                }
+                tick_tls(&engine, &mut state);
                 if state.due.is_some_and(|due| Instant::now() >= due) {
                     start_update(&engine, &mut state);
                 }
@@ -439,7 +427,7 @@ fn service_main(_arguments: Vec<std::ffi::OsString>) {
             ServiceExitCode::NO_ERROR,
             ServiceControlAccept::empty(),
         );
-        engine.lock().unwrap().source.reconcile(None)
+        Ok(())
     })();
     let exit = if result.is_ok() {
         ServiceExitCode::NO_ERROR
@@ -464,9 +452,29 @@ mod tests {
         assert!(error.contains("不匹配"), "{error}");
         let reply = exchange(name.as_ptr(), pid, Request::Status).unwrap();
         assert!(reply.error.is_none());
+        assert_eq!(reply.snapshot.windows_backend_build, BUILD);
         assert_eq!(reply.snapshot.phase, Phase::Idle);
         assert!(!reply.snapshot.automatic);
         let reply = exchange(name.as_ptr(), pid, Request::Run).unwrap();
         assert_eq!(reply.error.as_deref(), Some("请先保存 DDNS 设置。"));
+    }
+
+    #[test]
+    fn older_status_is_readable_and_only_certificate_requests_can_export() {
+        let legacy = br#"{"snapshot":{"settings":{"domain":"host.example.test","auto_tls":true},
+            "tls_status":{"message":"ok","issued":0,"expires":0,"next":0},"automatic":true,
+            "phase":"Success","message":"ok","remote_publication":{"schema":1}},"error":null}"#;
+        let reply = Reply::desktop(legacy).unwrap();
+        assert_eq!(reply.snapshot.tls_protocol, ipv6_ddns::TlsProtocol::Current);
+        assert_eq!(reply.snapshot.windows_backend_build, 0);
+        assert!(reply.snapshot.saved_tls());
+        assert!(reply.snapshot.automatic);
+        for retired in [r#""GatewayTls""#, r#""RemoteStatus""#] {
+            assert!(serde_json::from_str::<Request>(retired).is_err());
+        }
+        assert_eq!(
+            serde_json::to_string(&Request::CertificateKey).unwrap(),
+            r#""CertificateKey""#
+        );
     }
 }

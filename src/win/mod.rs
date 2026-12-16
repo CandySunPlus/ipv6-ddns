@@ -1,8 +1,9 @@
 mod diagnostics;
 mod network;
-mod platform;
-mod service;
-mod source_preference;
+pub(crate) mod platform;
+pub(crate) mod service;
+#[path = "../tls_ui.rs"]
+mod tls_ui;
 mod ui;
 
 use std::ffi::OsStr;
@@ -12,6 +13,7 @@ use std::ptr::null_mut;
 use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
 
 const NAME: &str = "IPv6DDNS";
+const BUILD: u32 = 2026121609;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -48,6 +50,17 @@ fn win_code(code: u32, action: &str) -> Result<()> {
 
 pub fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    #[cfg(feature = "ui-regression")]
+    if args.first().map(String::as_str) == Some("--ui-regression") {
+        match ui::run_regression() {
+            Ok(()) => println!("PASS Windows certificate settings and export controls"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let result = match args.first().map(String::as_str) {
         Some("--service") => {
             if service::dispatch().is_err() {
@@ -55,12 +68,15 @@ pub fn main() {
             }
             return;
         }
+        Some("--upgrade-admin") => platform::upgrade(args.get(1).map_or("", String::as_str)),
         Some("--install-admin") => platform::install(args.get(1).map_or("", String::as_str)),
         Some("--auto-on-admin") => platform::set_auto(true),
         Some("--auto-off-admin") => platform::set_auto(false),
         Some("--uninstall-admin") => platform::uninstall(),
         Some("--uninstall") => platform::elevate("--uninstall-admin", None),
-        _ => ui::launch(args.iter().any(|arg| arg == "--tray")),
+        None => ui::launch(false),
+        Some("--tray") => ui::launch(true),
+        Some(_) => std::process::exit(2),
     };
     if let Err(message) = result {
         unsafe {

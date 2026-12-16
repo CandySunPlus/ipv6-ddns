@@ -17,17 +17,17 @@ use objc2_app_kit::{
     NSAlert, NSAlertSecondButtonReturn, NSAlertStyle, NSApplication,
     NSApplicationActivationOptions, NSApplicationActivationPolicy, NSBackingStoreType, NSButton,
     NSButtonType, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSFont, NSImage,
-    NSLineBreakMode, NSMenu, NSMenuItem, NSPopUpButton, NSRunningApplication, NSSecureTextField,
-    NSStatusBar, NSStatusItem, NSTextField, NSVariableStatusItemLength, NSView, NSWindow,
-    NSWindowDelegate, NSWindowStyleMask,
+    NSLineBreakMode, NSMenu, NSMenuItem, NSPopUpButton, NSRectFill, NSRunningApplication,
+    NSSecureTextField, NSStatusBar, NSStatusItem, NSTextField, NSVariableStatusItemLength, NSView,
+    NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSTimer};
 
 use super::{Result, error, network, platform, service};
 
 const WIDTH: f64 = 486.0;
-const COMPACT_HEIGHT: f64 = 171.0;
-const SETTINGS_HEIGHT: f64 = 578.0;
+const COMPACT_HEIGHT: f64 = 191.0;
+const SETTINGS_HEIGHT: f64 = 568.0;
 
 static SHOW: AtomicBool = AtomicBool::new(false);
 
@@ -45,6 +45,11 @@ define_class!(
         fn is_flipped(&self) -> bool {
             true
         }
+        #[unsafe(method(drawRect:))]
+        fn draw_background(&self,dirty:NSRect){
+            NSColor::windowBackgroundColor().setFill();
+            NSRectFill(dirty);
+        }
     }
 );
 
@@ -53,6 +58,7 @@ struct Widgets {
     badge: Retained<NSTextField>,
     detail: Retained<NSTextField>,
     times: Retained<NSTextField>,
+    https: Retained<NSTextField>,
     toggle: Retained<NSButton>,
     run: Retained<NSButton>,
     settings_title: Retained<NSTextField>,
@@ -70,8 +76,13 @@ struct Widgets {
     suffix_label: Retained<NSTextField>,
     suffix: Retained<NSTextField>,
     hint: Retained<NSTextField>,
-    prefer_source: Retained<NSButton>,
-    source_hint: Retained<NSTextField>,
+    auto_tls: Retained<NSButton>,
+    tls_hint: Retained<NSTextField>,
+    tls_status: Retained<NSTextField>,
+    tls_dates: Retained<NSTextField>,
+    view_cert: Retained<NSButton>,
+    save_chain: Retained<NSButton>,
+    save_key: Retained<NSButton>,
     automatic: Retained<NSButton>,
     uninstall: Retained<NSButton>,
     save: Retained<NSButton>,
@@ -83,6 +94,7 @@ enum Work {
     Save,
     Run,
     Install,
+    Upgrade,
     Uninstall,
     Automatic(bool),
 }
@@ -174,7 +186,7 @@ fn checkbox(mtm: MainThreadMarker, title: &str, frame: NSRect) -> Retained<NSBut
 }
 
 fn hide_settings(widgets: &Widgets, expanded: bool, installed: bool) {
-    let views: [&NSView; 19] = [
+    let views: [&NSView; 24] = [
         &widgets.settings_title,
         &widgets.provider_label,
         &widgets.provider,
@@ -190,8 +202,13 @@ fn hide_settings(widgets: &Widgets, expanded: bool, installed: bool) {
         &widgets.suffix_label,
         &widgets.suffix,
         &widgets.hint,
-        &widgets.prefer_source,
-        &widgets.source_hint,
+        &widgets.auto_tls,
+        &widgets.tls_hint,
+        &widgets.tls_status,
+        &widgets.tls_dates,
+        &widgets.view_cert,
+        &widgets.save_chain,
+        &widgets.save_key,
         &widgets.automatic,
         &widgets.save,
     ];
@@ -241,12 +258,13 @@ fn build_widgets(mtm: MainThreadMarker, view: &NSView) -> Widgets {
         ),
         detail: label(mtm, "", rect(75.0, 56.0, 377.0, 35.0), 13.0, false, &ink),
         times: label(mtm, "", rect(75.0, 92.0, 377.0, 17.0), 11.0, false, &muted),
-        toggle: button(mtm, "展开设置", rect(16.0, 125.0, 108.0, 32.0)),
-        run: button(mtm, "立即运行", rect(358.0, 125.0, 112.0, 32.0)),
+        https: label(mtm, "", rect(75.0, 112.0, 377.0, 19.0), 12.0, false, &ink),
+        toggle: button(mtm, "展开设置", rect(16.0, 145.0, 108.0, 32.0)),
+        run: button(mtm, "立即运行", rect(358.0, 145.0, 112.0, 32.0)),
         settings_title: label(
             mtm,
             "同步设置",
-            rect(32.0, 184.0, 422.0, 24.0),
+            rect(30.0, 193.0, 426.0, 24.0),
             13.0,
             true,
             &ink,
@@ -254,7 +272,7 @@ fn build_widgets(mtm: MainThreadMarker, view: &NSView) -> Widgets {
         provider_label: label(
             mtm,
             "DNS 服务商",
-            rect(32.0, 216.0, 422.0, 18.0),
+            rect(32.0, 230.0, 145.0, 18.0),
             11.0,
             false,
             &ink,
@@ -262,7 +280,7 @@ fn build_widgets(mtm: MainThreadMarker, view: &NSView) -> Widgets {
         provider: {
             let provider = NSPopUpButton::initWithFrame_pullsDown(
                 NSPopUpButton::alloc(mtm),
-                rect(29.0, 237.0, 428.0, 28.0),
+                rect(180.0, 224.0, 276.0, 28.0),
                 false,
             );
             provider.addItemWithTitle(&NSString::from_str("Cloudflare"));
@@ -273,78 +291,90 @@ fn build_widgets(mtm: MainThreadMarker, view: &NSView) -> Widgets {
         access_key_label: label(
             mtm,
             "AccessKey ID",
-            rect(32.0, 330.0, 422.0, 18.0),
+            rect(32.0, 301.0, 145.0, 18.0),
             11.0,
             false,
             &ink,
         ),
         access_key: field(
             mtm,
-            rect(32.0, 351.0, 422.0, 24.0),
+            rect(183.0, 298.0, 271.0, 24.0),
             "输入阿里云 AccessKey ID",
         ),
         secret_label: label(
             mtm,
             "AccessKey Secret",
-            rect(32.0, 387.0, 422.0, 18.0),
+            rect(32.0, 347.0, 145.0, 18.0),
             11.0,
             false,
             &ink,
         ),
         secret: secure_field(
             mtm,
-            rect(32.0, 408.0, 422.0, 24.0),
+            rect(183.0, 344.0, 271.0, 24.0),
             "输入阿里云 AccessKey Secret",
         ),
         domain_label: label(
             mtm,
             "域名",
-            rect(32.0, 273.0, 422.0, 18.0),
+            rect(32.0, 265.0, 145.0, 18.0),
             11.0,
             false,
             &ink,
         ),
-        host: field(mtm, rect(32.0, 294.0, 422.0, 24.0), "home.example.com"),
+        host: field(mtm, rect(183.0, 262.0, 271.0, 24.0), "home.example.com"),
         token_label: label(
             mtm,
             "Cloudflare API Token",
-            rect(32.0, 330.0, 422.0, 18.0),
+            rect(32.0, 301.0, 145.0, 18.0),
             11.0,
             false,
             &ink,
         ),
         token: secure_field(
             mtm,
-            rect(32.0, 351.0, 422.0, 24.0),
+            rect(183.0, 298.0, 271.0, 24.0),
             "输入 Cloudflare API Token",
         ),
-        filter: checkbox(mtm, "按 IPv6 后缀筛选", rect(32.0, 392.0, 203.0, 25.0)),
+        filter: checkbox(mtm, "按 IPv6 后缀筛选", rect(32.0, 285.0, 203.0, 25.0)),
         suffix_label: label(
             mtm,
             "IPv6 后缀",
-            rect(32.0, 421.0, 422.0, 19.0),
+            rect(32.0, 314.0, 422.0, 19.0),
             11.0,
             false,
             &ink,
         ),
-        suffix: field(mtm, rect(32.0, 446.0, 422.0, 24.0), "例如 ::8023"),
+        suffix: field(mtm, rect(32.0, 339.0, 422.0, 24.0), "例如 ::8023"),
         hint: label(
             mtm,
             "默认使用稳定的公网 IPv6，跳过临时地址。",
-            rect(32.0, 481.0, 422.0, 21.0),
+            rect(32.0, 374.0, 422.0, 21.0),
             11.0,
             false,
             &muted,
         ),
-        prefer_source: checkbox(
+        auto_tls: checkbox(
             mtm,
-            "优先使用 DDNS IPv6 作为源地址",
-            rect(32.0, 451.0, 422.0, 25.0),
+            "自动签发和续签 HTTPS（同意 Let's Encrypt 条款）",
+            rect(32.0, 347.0, 422.0, 24.0),
         ),
-        source_hint: label(mtm, "", rect(32.0, 480.0, 422.0, 21.0), 11.0, false, &muted),
-        automatic: checkbox(mtm, "开机自动更新", rect(32.0, 527.0, 174.0, 32.0)),
-        uninstall: button(mtm, "卸载服务…", rect(231.0, 527.0, 102.0, 32.0)),
-        save: button(mtm, "保存设置", rect(355.0, 527.0, 99.0, 32.0)),
+        tls_hint: label(
+            mtm,
+            "创建并清理 _acme-challenge TXT，证书域名公开可查",
+            rect(32.0, 373.0, 422.0, 20.0),
+            11.0,
+            false,
+            &muted,
+        ),
+        tls_status: label(mtm, "", rect(32.0, 395.0, 422.0, 20.0), 11.0, false, &muted),
+        tls_dates: label(mtm, "", rect(32.0, 417.0, 422.0, 20.0), 11.0, false, &muted),
+        view_cert: button(mtm, "查看 / 导出证书…", rect(32.0, 443.0, 144.0, 32.0)),
+        save_chain: button(mtm, "导出完整链…", rect(186.0, 443.0, 142.0, 32.0)),
+        save_key: button(mtm, "导出私钥…", rect(338.0, 443.0, 116.0, 32.0)),
+        automatic: checkbox(mtm, "开机自动更新", rect(32.0, 489.0, 174.0, 32.0)),
+        uninstall: button(mtm, "卸载服务…", rect(231.0, 489.0, 102.0, 32.0)),
+        save: button(mtm, "保存设置", rect(355.0, 489.0, 99.0, 32.0)),
     };
     if let Some(cell) = widgets.detail.cell() {
         cell.setWraps(true);
@@ -356,6 +386,7 @@ fn build_widgets(mtm: MainThreadMarker, view: &NSView) -> Widgets {
         &widgets.badge,
         &widgets.detail,
         &widgets.times,
+        &widgets.https,
         &widgets.toggle,
         &widgets.run,
         &widgets.settings_title,
@@ -373,14 +404,20 @@ fn build_widgets(mtm: MainThreadMarker, view: &NSView) -> Widgets {
         &widgets.suffix_label,
         &widgets.suffix,
         &widgets.hint,
-        &widgets.prefer_source,
-        &widgets.source_hint,
+        &widgets.auto_tls,
+        &widgets.tls_hint,
+        &widgets.tls_status,
+        &widgets.tls_dates,
+        &widgets.view_cert,
+        &widgets.save_chain,
+        &widgets.save_key,
         &widgets.automatic,
         &widgets.uninstall,
         &widgets.save,
     ] {
         view.addSubview(widget);
     }
+
     hide_settings(&widgets, false, false);
     widgets.toggle.setKeyEquivalent(&NSString::from_str(""));
     widgets.run.setKeyEquivalent(&NSString::from_str("\r"));
@@ -544,6 +581,32 @@ define_class!(
             }
         }
 
+        #[unsafe(method(tlsChanged:))]
+        fn tls_changed(&self, _sender: &AnyObject) {
+            self.render();
+        }
+        #[unsafe(method(viewCert:))]
+        fn view_cert(&self, _sender: &AnyObject) {
+            let legacy = self.ui().snapshot.tls_protocol == ipv6_ddns::TlsProtocol::Legacy;
+            if legacy {
+                if crate::upgrade::confirm() {
+                    self.work(Work::Upgrade, None);
+                }
+            } else {
+                super::tls_ui::show("server.crt");
+            }
+        }
+
+        #[unsafe(method(saveChain:))]
+        fn save_chain(&self, _sender: &AnyObject) {
+            super::tls_ui::show("fullchain.pem");
+        }
+
+        #[unsafe(method(saveKey:))]
+        fn save_key(&self, _sender: &AnyObject) {
+            super::tls_ui::show("privkey.pem");
+        }
+
         #[unsafe(method(saveSettings:))]
         fn save_settings(&self, _sender: &AnyObject) {
             self.save();
@@ -577,7 +640,7 @@ define_class!(
                     !matches!(
                         ui.pending,
                         Some(
-                            Work::Install
+                            Work::Install | Work::Upgrade
                                 | Work::Uninstall
                                 | Work::Automatic(_)
                                 | Work::Save
@@ -689,6 +752,11 @@ impl Controller {
     }
 
     fn save(&self) {
+        if self.ui().snapshot.tls_protocol != ipv6_ddns::TlsProtocol::Current
+            && self.ivars().widgets.auto_tls.state() == NSControlStateValueOn
+        {
+            return self.reject("请先确认后台已升级，再保存 HTTPS 设置。".into());
+        }
         let domain = match network::domain(&self.ivars().widgets.host.stringValue().to_string()) {
             Ok(domain) => domain,
             Err(message) => return self.reject(message),
@@ -718,7 +786,7 @@ impl Controller {
                 domain,
                 provider,
                 address,
-                prefer_ddns_source: widgets.prefer_source.state() == NSControlStateValueOn,
+                auto_tls: widgets.auto_tls.state() == NSControlStateValueOn,
             },
             credentials,
             run: false,
@@ -753,6 +821,10 @@ impl Controller {
             let result = match work {
                 Work::Poll | Work::Save | Work::Run => {
                     service::client(request.unwrap_or(Request::Status)).map(Some)
+                }
+                Work::Upgrade => {
+                    let uid = platform::current_uid().to_string();
+                    platform::elevate(&["--upgrade-admin", &uid]).map(|()| None)
                 }
                 Work::Install => {
                     let uid = platform::current_uid().to_string();
@@ -794,6 +866,7 @@ impl Controller {
                 self.receive_reply(work, reply);
             }
             Ok(None) => match work {
+                Work::Upgrade => self.work(Work::Poll, None),
                 Work::Install => {
                     self.ui().installed = true;
                     let installed = self.ui().installed;
@@ -825,6 +898,13 @@ impl Controller {
         let widgets = &self.ivars().widgets;
         let previous_provider = selected_provider(widgets);
         let mut ui = self.ui();
+        let draft = widgets.auto_tls.state() == NSControlStateValueOn;
+        let selected = ui.snapshot.tls_draft_after(draft, &reply.snapshot);
+        widgets.auto_tls.setState(if selected {
+            NSControlStateValueOn
+        } else {
+            NSControlStateValueOff
+        });
         if !ui.initialized {
             ui.initialized = true;
             if let Some(settings) = &reply.snapshot.settings {
@@ -837,13 +917,6 @@ impl Controller {
                     ui.filter = true;
                     text(&widgets.suffix, &suffix.to_string());
                 }
-                widgets
-                    .prefer_source
-                    .setState(if settings.prefer_ddns_source {
-                        NSControlStateValueOn
-                    } else {
-                        NSControlStateValueOff
-                    });
             }
         }
         if let Some(error) = reply.error.clone() {
@@ -882,7 +955,7 @@ impl Controller {
         }
         if matches!(
             ui.pending,
-            Some(Work::Install | Work::Uninstall | Work::Automatic(_))
+            Some(Work::Install | Work::Upgrade | Work::Uninstall | Work::Automatic(_))
         ) {
             return (
                 "等待管理员授权".into(),
@@ -957,7 +1030,14 @@ impl Controller {
             let ui = self.ui();
             let active = !matches!(
                 ui.pending,
-                Some(Work::Install | Work::Uninstall | Work::Automatic(_) | Work::Save | Work::Run)
+                Some(
+                    Work::Install
+                        | Work::Upgrade
+                        | Work::Uninstall
+                        | Work::Automatic(_)
+                        | Work::Save
+                        | Work::Run
+                )
             );
             (
                 ui.snapshot.address,
@@ -1024,11 +1104,12 @@ impl Controller {
             } else {
                 "输入阿里云 AccessKey Secret"
             })));
-        let offset = if provider == Provider::Aliyun {
-            46.0
-        } else {
-            0.0
-        };
+        let offset = -59.0
+            + if provider == Provider::Aliyun {
+                46.0
+            } else {
+                0.0
+            };
         widgets
             .filter
             .setFrame(rect(32.0, 392.0 + offset, 203.0, 25.0));
@@ -1038,27 +1119,42 @@ impl Controller {
         widgets.suffix_label.setFrame(rect(
             244.0,
             suffix_frame.origin.y + (suffix_frame.size.height - label_height) / 2.0,
-            70.0,
+            66.0,
             label_height,
         ));
         widgets
             .hint
-            .setFrame(rect(32.0, 428.0 + offset, 422.0, 21.0));
+            .setFrame(rect(32.0, 418.0 + offset, 422.0, 21.0));
         widgets
-            .prefer_source
-            .setFrame(rect(32.0, 451.0 + offset, 422.0, 25.0));
+            .auto_tls
+            .setFrame(rect(32.0, 444.0 + offset, 422.0, 24.0));
         widgets
-            .source_hint
-            .setFrame(rect(32.0, 480.0 + offset, 422.0, 21.0));
+            .tls_hint
+            .setFrame(rect(32.0, 470.0 + offset, 422.0, 20.0));
+        widgets
+            .tls_status
+            .setFrame(rect(32.0, 492.0 + offset, 422.0, 20.0));
+        widgets
+            .tls_dates
+            .setFrame(rect(32.0, 514.0 + offset, 422.0, 20.0));
+        widgets
+            .view_cert
+            .setFrame(rect(32.0, 540.0 + offset, 144.0, 32.0));
+        widgets
+            .save_chain
+            .setFrame(rect(186.0, 540.0 + offset, 142.0, 32.0));
+        widgets
+            .save_key
+            .setFrame(rect(338.0, 540.0 + offset, 116.0, 32.0));
         widgets
             .automatic
-            .setFrame(rect(32.0, 527.0 + offset, 174.0, 32.0));
+            .setFrame(rect(32.0, 576.0 + offset, 174.0, 32.0));
         widgets
             .uninstall
-            .setFrame(rect(231.0, 527.0 + offset, 102.0, 32.0));
+            .setFrame(rect(231.0, 576.0 + offset, 102.0, 32.0));
         widgets
             .save
-            .setFrame(rect(355.0, 527.0 + offset, 99.0, 32.0));
+            .setFrame(rect(355.0, 576.0 + offset, 99.0, 32.0));
         title(
             &widgets.run,
             if !installed {
@@ -1086,20 +1182,30 @@ impl Controller {
             },
         );
         let ui = self.ui();
-        let failure = &ui.snapshot.source_preference_error;
+        let online = installed && initialized && ui.connection_issue.is_none();
+        let legacy = ui.snapshot.tls_protocol == ipv6_ddns::TlsProtocol::Legacy;
+        let current = ui.snapshot.tls_protocol == ipv6_ddns::TlsProtocol::Current;
+        let draft = widgets.auto_tls.state() == NSControlStateValueOn;
         text(
-            &widgets.source_hint,
-            failure
-                .as_deref()
-                .unwrap_or("影响本机各应用的新 IPv6 连接，首次同步成功后生效。"),
+            &widgets.https,
+            &ui.snapshot.desktop_https(
+                online,
+                draft,
+                ipv6_ddns::cert::now(),
+                platform::local_date_time,
+            ),
         );
-        widgets
-            .source_hint
-            .setTextColor(Some(&tone_color(if failure.is_some() {
-                Tone::Error
+        text(
+            &widgets.tls_status,
+            if legacy && online {
+                "后台需升级，原有 AAAA 同步可以继续使用。"
+            } else if !online {
+                "等待后台状态"
             } else {
-                Tone::Muted
-            })));
+                &ui.snapshot.tls_status.message
+            },
+        );
+        text(&widgets.tls_dates, &ui.snapshot.tls_status.dates());
         drop(ui);
         let ready = active && phase != Phase::Running;
         let editable = active && (!installed || initialized);
@@ -1110,9 +1216,24 @@ impl Controller {
         widgets.secret.setEnabled(editable);
         widgets.filter.setEnabled(editable);
         widgets.suffix.setEnabled(editable && filter);
-        widgets.prefer_source.setEnabled(editable);
+        title(
+            &widgets.view_cert,
+            if legacy && online {
+                "升级后台…"
+            } else {
+                "查看 / 导出证书…"
+            },
+        );
+        widgets
+            .view_cert
+            .setEnabled(online && ready && (current || legacy));
+        widgets.save_chain.setEnabled(online && current && ready);
+        widgets.save_key.setEnabled(online && current && ready);
+        widgets.auto_tls.setEnabled(editable && online && current);
         widgets.run.setEnabled(ready && (!installed || initialized));
-        widgets.save.setEnabled(installed && initialized && ready);
+        widgets
+            .save
+            .setEnabled(online && ready && (current || (legacy && !draft)));
         widgets.uninstall.setEnabled(installed && active);
         widgets
             .automatic
@@ -1176,7 +1297,7 @@ fn text(field: &NSTextField, value: &str) {
     }
 }
 
-fn info(title: &str, body: &str) {
+pub(crate) fn info(title: &str, body: &str) {
     let alert = NSAlert::new(MainThreadMarker::new().expect("main thread"));
     alert.setMessageText(&NSString::from_str(title));
     alert.setInformativeText(&NSString::from_str(body));
@@ -1247,16 +1368,32 @@ pub fn launch(hidden: bool) -> Result<()> {
 }
 
 fn setup(hidden: bool, lock: File) -> Result<Retained<Controller>> {
+    let controller = make_controller(lock, platform::installed())?;
+    unsafe {
+        NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+            0.5,
+            &controller,
+            sel!(tick:),
+            None,
+            true,
+        );
+    }
+    controller.render();
+    if !hidden {
+        controller.show();
+    }
+    Ok(controller)
+}
+
+fn make_controller(lock: File, installed: bool) -> Result<Retained<Controller>> {
     let mtm = MainThreadMarker::new().ok_or("界面必须在主线程运行。")?;
     let app = NSApplication::sharedApplication(mtm);
     let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-    build_main_menu(mtm);
     let window = build_window(mtm);
     let content = window.contentView().ok_or("创建主窗口失败。")?;
     let widgets = build_widgets(mtm, &content);
     let (status, open) = build_status(mtm);
     let (sender, receiver) = mpsc::channel();
-    let installed = platform::installed();
     let controller = Controller::alloc(mtm).set_ivars(State {
         window,
         widgets,
@@ -1279,16 +1416,25 @@ fn setup(hidden: bool, lock: File) -> Result<Retained<Controller>> {
     });
     let controller: Retained<Controller> = unsafe { msg_send![super(controller), init] };
 
+    build_main_menu(mtm);
     let widgets = &controller.ivars().widgets;
     unsafe {
         widgets.toggle.setTarget(Some(&controller));
         widgets.toggle.setAction(Some(sel!(toggleSettings:)));
         widgets.run.setTarget(Some(&controller));
         widgets.run.setAction(Some(sel!(runNow:)));
+        widgets.view_cert.setTarget(Some(&controller));
+        widgets.view_cert.setAction(Some(sel!(viewCert:)));
+        widgets.save_chain.setTarget(Some(&controller));
+        widgets.save_chain.setAction(Some(sel!(saveChain:)));
+        widgets.save_key.setTarget(Some(&controller));
+        widgets.save_key.setAction(Some(sel!(saveKey:)));
         widgets.save.setTarget(Some(&controller));
         widgets.save.setAction(Some(sel!(saveSettings:)));
         widgets.provider.setTarget(Some(&controller));
         widgets.provider.setAction(Some(sel!(providerChanged:)));
+        widgets.auto_tls.setTarget(Some(&controller));
+        widgets.auto_tls.setAction(Some(sel!(tlsChanged:)));
         widgets.filter.setTarget(Some(&controller));
         widgets.filter.setAction(Some(sel!(filterChanged:)));
         widgets.automatic.setTarget(Some(&controller));
@@ -1301,18 +1447,94 @@ fn setup(hidden: bool, lock: File) -> Result<Retained<Controller>> {
         .ivars()
         .window
         .setDelegate(Some(ProtocolObject::from_ref(&*controller)));
-    unsafe {
-        NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
-            0.5,
-            &controller,
-            sel!(tick:),
-            None,
-            true,
-        );
-    }
-    controller.render();
-    if !hidden {
-        controller.show();
-    }
     Ok(controller)
+}
+
+#[cfg(feature = "ui-regression")]
+pub(crate) fn capture(view: &NSView, name: &str) {
+    use objc2_app_kit::NSBitmapImageFileType;
+    use objc2_foundation::NSDictionary;
+    let folder = std::env::var("DDNS_UI_EVIDENCE").expect("evidence folder");
+    view.displayIfNeeded();
+    let rep = view
+        .bitmapImageRepForCachingDisplayInRect(view.bounds())
+        .expect("bitmap");
+    view.cacheDisplayInRect_toBitmapImageRep(view.bounds(), &rep);
+    let data = unsafe {
+        rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
+    }
+    .unwrap();
+    assert!(
+        data.writeToFile_atomically(&NSString::from_str(&format!("{folder}/{name}.png")), true)
+    );
+}
+
+#[cfg(feature = "ui-regression")]
+pub(crate) fn run_regression() {
+    // Use the native window without starting the timer, tray lock or daemon client.
+    let controller = make_controller(File::open("/dev/null").unwrap(), true).unwrap();
+    let state = controller.ivars();
+    let w = &state.widgets;
+    let view = state.window.contentView().unwrap();
+    let mut snapshot = Snapshot::default();
+    snapshot.settings = Some(
+        serde_json::from_value(serde_json::json!({
+            "auto_tls":true, "domain":"host.example.test"
+        }))
+        .unwrap(),
+    );
+    snapshot.tls_protocol = ipv6_ddns::TlsProtocol::Current;
+    snapshot.tls_status.message = "测试证书（模拟数据）".into();
+    snapshot.phase = Phase::Success;
+    snapshot.message = "模拟 AAAA 已确认".into();
+    snapshot.address = Some("2001:db8::1".parse().unwrap());
+    controller.receive_reply(
+        Work::Poll,
+        Reply {
+            snapshot,
+            error: None,
+            tls_pair: None,
+        },
+    );
+    controller.render();
+    state
+        .window
+        .setTitle(&NSString::from_str("IPv6 DDNS — 模拟数据"));
+    state.window.makeKeyAndOrderFront(None);
+    assert_eq!(view.bounds().size.height, COMPACT_HEIGHT);
+    assert!(w.settings_title.isHidden());
+    capture(&view, "compact");
+    unsafe { w.toggle.performClick(None) };
+    assert_eq!(w.host.stringValue().to_string(), "host.example.test");
+    assert_eq!(w.auto_tls.state(), NSControlStateValueOn);
+    assert_eq!(w.view_cert.action(), Some(sel!(viewCert:)));
+    assert_eq!(w.save_chain.action(), Some(sel!(saveChain:)));
+    assert_eq!(w.save_key.action(), Some(sel!(saveKey:)));
+    for (index, extra, name) in [(0, 0.0, "cloudflare"), (1, 46.0, "aliyun")] {
+        w.provider.selectItemAtIndex(index);
+        unsafe {
+            w.provider
+                .sendAction_to(w.provider.action(), w.provider.target().as_deref());
+        }
+        assert_eq!(view.bounds().size.height, SETTINGS_HEIGHT + extra);
+        assert_eq!(w.secret.isHidden(), index == 0);
+        assert_eq!(w.token.isHidden(), index == 1);
+        assert_eq!(
+            w.settings_title.frame().origin.y - w.run.frame().origin.y - w.run.frame().size.height,
+            16.0
+        );
+        assert_eq!(
+            view.bounds().size.height - w.save.frame().origin.y - w.save.frame().size.height,
+            19.0
+        );
+        for b in [&w.view_cert, &w.save_chain, &w.save_key, &w.save] {
+            assert!(!b.isHidden() && b.isEnabled());
+        }
+        capture(&view, name);
+    }
+    unsafe { w.toggle.performClick(None) };
+    assert_eq!(view.bounds().size.height, COMPACT_HEIGHT);
+    controller.hide();
+    NSStatusBar::systemStatusBar().removeStatusItem(&state._status);
+    println!("PASS certificate window, HTTPS, exports, Cloudflare/Aliyun and collapse");
 }

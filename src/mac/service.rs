@@ -1,5 +1,4 @@
 use std::io::{Read, Write};
-use std::net::Ipv6Addr;
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
@@ -16,7 +15,7 @@ use super::platform;
 use super::{Result, error, network};
 
 const LIMIT: usize = 16 * 1024;
-const SOURCE_INTERVAL: Duration = Duration::from_secs(15);
+include!("../tls_worker.rs");
 type Shared = Arc<Mutex<Engine>>;
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -27,12 +26,12 @@ extern "C" fn stop(_signal: libc::c_int) {
 
 #[derive(Default)]
 struct Engine {
+    tls: ipv6_ddns::cert::State,
+    tls_busy: bool,
+    tls_broken: bool,
     config: Option<Config>,
     snapshot: Snapshot,
     due: Option<Instant>,
-    published: Option<Ipv6Addr>,
-    source: network::SourcePreference,
-    source_due: Option<Instant>,
 }
 
 fn now() -> u64 {
@@ -57,23 +56,12 @@ impl Engine {
         snapshot.next_run = self
             .due
             .map(|deadline| now() + deadline.saturating_duration_since(Instant::now()).as_secs());
-        Reply { snapshot, error }
-    }
-
-    fn reconcile_source(&mut self) {
-        if STOP.load(Ordering::SeqCst) {
-            return;
+        snapshot.tls_status = self.tls_status();
+        Reply {
+            snapshot,
+            error,
+            tls_pair: None,
         }
-        let target = self.published.filter(|_| {
-            self.config
-                .as_ref()
-                .is_some_and(|config| config.settings.prefer_ddns_source)
-        });
-        let result = self.source.reconcile(target);
-        self.source_due =
-            (target.is_some() || result.is_err()).then(|| Instant::now() + SOURCE_INTERVAL);
-        self.snapshot.source_preference_error =
-            result.err().map(|e| error("调整 IPv6 首选期失败", e));
     }
 
     fn save(&mut self, settings: Settings, credentials: Credentials) -> Result<()> {
@@ -85,19 +73,17 @@ impl Engine {
         if self.config.as_ref() == Some(&config) {
             return Ok(());
         }
-        let only_source_changed = self.config.as_ref().is_some_and(|old| {
+        // Changing certificate automation alone does not invalidate a confirmed AAAA.
+        let same_ddns = self.config.as_ref().is_some_and(|old| {
             old.settings.domain == config.settings.domain
                 && old.settings.provider == config.settings.provider
                 && old.settings.address == config.settings.address
                 && old.credentials == config.credentials
         });
         self.config = Some(config);
-        if only_source_changed {
-            self.reconcile_source();
+        if same_ddns {
             return Ok(());
         }
-        self.published = None;
-        self.reconcile_source();
         self.snapshot.phase = Phase::Idle;
         self.snapshot.message.clear();
         self.snapshot.address = None;
@@ -126,14 +112,11 @@ fn start_update(engine: &Shared, state: &mut Engine) {
             select_address(&config.settings.address, &candidates).map_err(str::to_owned)
         });
         let address = current.as_ref().ok().copied();
-        let outcome = current.and_then(|address| ipv6_ddns::dns::update(&config, address));
+        let outcome =
+            current.and_then(|address| ipv6_ddns::dns::update(&config, address));
         let mut state = engine.lock().unwrap();
         state.snapshot.address = address;
         state.snapshot.last_run = Some(now());
-        if outcome.is_ok() {
-            state.published = address;
-            state.reconcile_source();
-        }
         let (phase, message, seconds) = match outcome {
             Ok(message) => (Phase::Success, message.to_owned(), INTERVAL),
             Err(message) => (Phase::Failed, message, RETRY),
@@ -192,7 +175,14 @@ fn handle(stream: &mut UnixStream, engine: &Shared, owner: u32) -> Result<()> {
     let data = read_message(stream)?;
     let reply = {
         let mut state = engine.lock().unwrap();
-        let error = match serde_json::from_slice::<Request>(&data) {
+        let req = serde_json::from_slice::<Request>(&data);
+        let export = matches!(&req, Ok(Request::CertificateKey));
+        let public = matches!(&req, Ok(Request::PublicTls));
+        let error = match req {
+            Ok(Request::CertificateKey | Request::PublicTls) => None,
+            Ok(Request::Save { .. }) if state.tls_busy => {
+                Some("证书处理中，请稍后再保存设置。".into())
+            }
             Ok(Request::Status) => None,
             Ok(Request::Run) if state.config.is_none() => Some("请先保存 DDNS 设置。".into()),
             Ok(Request::Run) if state.snapshot.phase == Phase::Running => {
@@ -217,7 +207,7 @@ fn handle(stream: &mut UnixStream, engine: &Shared, owner: u32) -> Result<()> {
             },
             Err(_) => Some("服务无法识别该请求。".into()),
         };
-        state.reply(error)
+        state.tls_reply(error, export, public)
     };
     let data = serde_json::to_vec(&reply).map_err(|_| "无法编码服务响应。".to_string())?;
     write_message(stream, &data)?;
@@ -249,6 +239,10 @@ pub fn run() -> Result<()> {
                 state.snapshot.message = message;
             }
         }
+        match platform::load_tls().and_then(ipv6_ddns::cert::State::restore) {
+            Ok(tls) => state.tls = tls,
+            Err(_) => state.tls_broken = true,
+        }
         state.set_automatic(platform::automatic()?);
     }
     let listener = platform::listener()?;
@@ -260,21 +254,13 @@ pub fn run() -> Result<()> {
             if let Ok(automatic) = platform::automatic() {
                 state.set_automatic(automatic);
             }
-            if state.source_due.is_some_and(|due| Instant::now() >= due) {
-                state.reconcile_source();
-            }
+            tick_tls(&engine, &mut state);
             if state.due.is_some_and(|due| Instant::now() >= due) {
                 start_update(&engine, &mut state);
             }
         }
         thread::sleep(Duration::from_secs(1));
     }
-    engine
-        .lock()
-        .unwrap()
-        .source
-        .reconcile(None)
-        .map_err(|e| error("恢复 IPv6 首选期失败", e))?;
     Ok(())
 }
 
@@ -312,7 +298,7 @@ fn exchange(path: &Path, expected_uid: u32, request: Request) -> Result<Reply> {
     let data = serde_json::to_vec(&request).map_err(|_| "无法编码服务请求。")?;
     write_message(&mut stream, &data)?;
     let data = read_message(&mut stream)?;
-    serde_json::from_slice(&data).map_err(|_| "无法读取服务响应。".into())
+    Reply::desktop(&data)
 }
 
 pub fn client(request: Request) -> Result<Reply> {

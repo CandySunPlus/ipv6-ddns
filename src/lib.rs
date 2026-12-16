@@ -5,6 +5,9 @@ use std::net::Ipv6Addr;
 use serde::{Deserialize, Serialize};
 
 pub mod aliyun;
+pub mod cert;
+mod desktop_protocol;
+pub use desktop_protocol::TlsProtocol;
 pub mod cloudflare;
 mod config;
 pub mod dns;
@@ -148,14 +151,13 @@ pub fn dns_name(name: &str) -> Result<String, &'static str> {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Settings {
+    #[serde(default)]
+    pub auto_tls: bool,
     pub domain: String,
     #[serde(default)]
     pub provider: Provider,
     #[serde(default)]
     pub address: AddressPolicy,
-    #[cfg(any(windows, target_os = "macos"))]
-    #[serde(default)]
-    pub prefer_ddns_source: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -169,20 +171,30 @@ pub enum Phase {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Snapshot {
+    #[serde(skip)]
+    pub tls_protocol: TlsProtocol,
+    #[serde(default)]
+    pub tls_status: cert::Status,
     pub settings: Option<Settings>,
     pub automatic: bool,
     pub phase: Phase,
     pub message: String,
     pub address: Option<Ipv6Addr>,
     pub last_run: Option<u64>,
-    pub next_run: Option<u64>,
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(windows)]
     #[serde(default)]
-    pub source_preference_error: Option<String>,
+    pub windows_backend_build: u32,
+    pub next_run: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 pub enum Request {
+    #[cfg(any(windows, target_os = "macos"))]
+    // Preserve the existing macOS daemon wire name for explicit key exports.
+    #[cfg_attr(target_os = "macos", serde(rename = "GatewayTls"))]
+    CertificateKey,
+    #[cfg(any(windows, target_os = "macos"))]
+    PublicTls,
     Status,
     Run,
     Save {
@@ -194,6 +206,9 @@ pub enum Request {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Reply {
+    #[cfg(any(windows, target_os = "macos"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_pair: Option<cert::Pair>,
     pub snapshot: Snapshot,
     pub error: Option<String>,
 }

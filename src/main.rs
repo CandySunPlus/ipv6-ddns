@@ -1,5 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(any(windows, target_os = "macos", test))]
+mod upgrade;
 #[cfg(windows)]
 #[path = "win/mod.rs"]
 mod win;
@@ -19,6 +21,11 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 fn main() {
+    #[cfg(feature = "ui-regression")]
+    if std::env::args().nth(1).as_deref() == Some("--ui-regression") {
+        mac::ui::run_regression();
+        return;
+    }
     mac::main();
 }
 

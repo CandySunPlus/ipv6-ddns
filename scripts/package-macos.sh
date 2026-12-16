@@ -19,6 +19,9 @@ if [ -f assets/macos/AppIcon.icns ]; then
 fi
 
 /usr/bin/plutil -lint "$BUNDLE/Info.plist" >/dev/null
+if [ "${1:-}" = "--stage-only" ]; then
+    exit 0
+fi
 if command -v codesign >/dev/null 2>&1; then
 	codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
 fi

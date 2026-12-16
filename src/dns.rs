@@ -9,7 +9,7 @@ use crate::{Config, Credentials, aliyun, cloudflare};
 
 const MAX_BODY: u64 = 512 * 1024;
 
-fn agent() -> ureq::Agent {
+pub(crate) fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .redirects(0)
         .timeout_connect(Duration::from_secs(5))
@@ -19,7 +19,7 @@ fn agent() -> ureq::Agent {
         .build()
 }
 
-fn response(
+pub(crate) fn response(
     result: Result<ureq::Response, ureq::Error>,
     provider: &str,
 ) -> Result<(u16, Value), String> {
@@ -48,7 +48,7 @@ fn response(
     Ok((status, value))
 }
 
-fn cloudflare_response(status: u16, mut value: Value) -> Result<Value, String> {
+pub(crate) fn cloudflare_response(status: u16, mut value: Value) -> Result<Value, String> {
     if (200..300).contains(&status) && value["success"].as_bool() == Some(true) {
         return Ok(value["result"].take());
     }
@@ -75,7 +75,7 @@ fn nonce() -> Result<String, String> {
     Ok(nonce)
 }
 
-fn aliyun_request(
+pub(crate) fn aliyun_request(
     agent: &ureq::Agent,
     action: &str,
     parameters: &aliyun::Params,
